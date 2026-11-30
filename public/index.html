@@ -89,16 +89,16 @@
       </div>
       <div class="hero-actions">
         <div class="hero-cta">
-          <a class="btn btn-primary btn-lg" href="#join">🎁 Хочу участвовать</a>
+          <a class="btn btn-primary btn-lg" href="#join" data-hero-join>🎁 Хочу участвовать</a>
           <a class="btn btn-ghost btn-lg" href="cabinet.html">Личный кабинет</a>
         </div>
         <section class="hero-raffle dark" id="raffle" aria-labelledby="hero-raffle-title">
           <span class="hero-raffle-icon" aria-hidden="true">🎁</span>
           <div>
             <h2 id="hero-raffle-title">Розыгрыш Тайного Санты</h2>
-            <p>Отметьте отправку до 10 декабря по Москве. За каждую волну — свой номерок. Итоги — 10 декабря.</p>
+            <p>Отметьте отправку до конца 9 декабря по московскому времени. За каждую волну автоматически получите номерок. Итоги подведём 10 декабря в боте.</p>
           </div>
-          <a class="btn hero-raffle-btn" href="https://t.me/coffeemaniacs_bot?start=raffle" target="_blank" rel="noopener">Участвовать в Telegram</a>
+          <a class="btn hero-raffle-btn" href="https://t.me/coffeemaniacs_bot?start=raffle" target="_blank" rel="noopener">Открыть в Telegram</a>
         </section>
       </div>
     </div>
@@ -114,13 +114,13 @@
     </div>
     <div class="card stat-card timers-card reveal">
       <div class="stat-kicker" data-tm-title>⏳ Сроки отправки</div>
-      <div class="tm-row">
-        <div class="tm-label"><span class="tm-dot go"></span><span><b>Старт отправки</b><small data-cd1-label></small></span></div>
-        <div class="tm" data-cd1></div>
+      <div class="tm-row" data-tm-draw hidden>
+        <div class="tm-label"><span class="tm-dot go"></span><span><b data-tm-name></b><small data-tm-date></small></span></div>
+        <div class="tm" data-tm-clock></div>
       </div>
-      <div class="tm-row">
-        <div class="tm-label"><span class="tm-dot stop"></span><span><b>Финиш отправки</b><small data-cd2-label></small></span></div>
-        <div class="tm" data-cd2></div>
+      <div class="tm-row" data-tm-ship>
+        <div class="tm-label"><span class="tm-dot stop"></span><span><b data-tm-name></b><small data-tm-date></small></span></div>
+        <div class="tm" data-tm-clock></div>
       </div>
     </div>
   </section>
@@ -284,6 +284,6 @@
   <script src="js/core.js?v=20261122b"></script>
   <script src="js/api.js?v=20261116f"></script>
   <script src="js/fx.js?v=20261116f"></script>
-  <script src="js/main.js?v=20261116f"></script>
+  <script src="js/main.js?v=20261130b"></script>
 </body>
 </html>

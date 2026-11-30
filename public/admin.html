@@ -72,7 +72,9 @@
           </div>
           <section class="card raffle-card" aria-labelledby="raffle-roster-title">
             <h2 id="raffle-roster-title">Участники и номерки</h2>
-            <p class="muted" data-raffle-roster-empty>Пока никто не записался.</p>
+            <button type="button" class="btn btn-ghost" data-raffle-sync>Добавить всех, кто отправил</button>
+            <p class="muted" data-raffle-sync-result role="status"></p>
+            <p class="muted" data-raffle-roster-empty>Пока нет участников.</p>
             <div class="table-wrap" data-raffle-roster hidden>
               <table>
                 <thead><tr><th scope="col">Участник</th><th scope="col">Номерки и волны</th></tr></thead>
@@ -338,6 +340,6 @@
   <script src="js/core.js?v=20261130a"></script>
   <script src="js/api.js?v=20261130a"></script>
   <script src="js/fx.js?v=20261116f"></script>
-  <script src="js/admin.js?v=20261130a"></script>
+  <script src="js/admin.js?v=20261130b"></script>
 </body>
 </html>

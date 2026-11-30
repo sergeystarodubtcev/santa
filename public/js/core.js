@@ -1028,6 +1028,7 @@
 
   function tick(db, ctx) {
     let changed = absorbWaitlist(db, ctx) > 0;
+    if (awardRaffleTickets(db) > 0) changed = true;
     for (const w of db.waves || []) {
       if (w.status !== 'open' || !w.drawAt || w.drawAtDone || ctx.now() < Date.parse(w.drawAt)) continue;
       w.drawAtDone = ctx.now();
@@ -1126,7 +1127,7 @@
     const users = db.users.filter((u) => !u.banned);
     for (const u of users) {
       notify(db, ctx, u.id,
-        `Всем привет! У нас объявляется розыгрыш Тайного Санты 🎁 Отправьте посылку и отметьте отправку до ${RAFFLE_RESULTS_DAY} по Москве. За каждую волну получите свой номерок. Подпишитесь на каналы организаторов и нажмите «Участвовать в розыгрыше». Итоги — ${RAFFLE_RESULTS_DAY}!`, 'info', 'raffle-start');
+        `Всем привет! У нас объявляется розыгрыш Тайного Санты 🎁 Отметьте отправку до конца 9 декабря по московскому времени. За каждую волну бот автоматически выдаст номерок. Свои номерки можно посмотреть в разделе «Розыгрыш». Итоги — ${RAFFLE_RESULTS_DAY}!`, 'info', 'raffle-start');
       db.notifications[db.notifications.length - 1].broadcastId = 'raffle-announcement';
     }
     raffle.announcement = { at: ctx.now(), users: users.length };
@@ -1144,14 +1145,29 @@
       notify(db, ctx, u.id, `🎁 Итоги розыгрыша Тайного Санты\nВыигравшие номерки: ${numbers}${overflow}\n\n${outcome}`, 'success');
     }
   }
+  function raffleShipments(db, uid) {
+    const users = new Set(db.users.filter((u) => !u.banned && (uid == null || u.id === uid)).map((u) => u.id));
+    return db.pairs.filter((p) => users.has(p.santaId) && raffleShipment(db, p));
+  }
+
   function awardRaffleTickets(db, uid) {
-    const raffle = db.raffle;
-    if (!raffle || raffle.draw || !raffle.entries[uid]) return;
-    for (const pair of db.pairs) {
+    if (db.raffle?.draw) return 0;
+    const shipments = raffleShipments(db, uid);
+    if (!shipments.length) return 0;
+    const raffle = db.raffle = db.raffle || { entries: {}, tickets: [], draw: null };
+    const issued = new Set(raffle.tickets.map((t) => `${t.uid}:${t.round}`));
+    let added = 0;
+    for (const pair of shipments) {
+      const uid = pair.santaId;
       const round = pairRound(pair);
-      if (pair.santaId !== uid || !raffleShipment(db, pair) || raffle.tickets.some((t) => t.uid === uid && t.round === round)) continue;
+      const key = `${uid}:${round}`;
+      raffle.entries[uid] = true;
+      if (issued.has(key)) continue;
       raffle.tickets.push({ uid, round, number: raffle.tickets.length + 1 });
+      issued.add(key);
+      added++;
     }
+    return added;
   }
 
   function raffleView(db, uid) {
@@ -1163,10 +1179,8 @@
   function eligibleRaffleTickets(db) {
     const raffle = db.raffle;
     if (!raffle) return [];
-    const users = new Set(db.users.filter((u) => !u.banned && raffle.entries[u.id]).map((u) => u.id));
-    const eligible = new Set(db.pairs.filter((p) => users.has(p.santaId) && raffleShipment(db, p))
-      .map((p) => `${p.santaId}:${pairRound(p)}`));
-    return raffle.tickets.filter((t) => eligible.has(`${t.uid}:${t.round}`));
+    const eligible = new Set(raffleShipments(db).map((p) => `${p.santaId}:${pairRound(p)}`));
+    return raffle.tickets.filter((t) => raffle.entries[t.uid] && eligible.has(`${t.uid}:${t.round}`));
   }
 
   function raffleAdminView(db) {
@@ -1525,16 +1539,20 @@
         const changed = announceRaffle(db, ctx);
         return ok(raffleAdminView(db), changed);
       }
+      case 'POST /api/admin/raffle/sync': {
+        needAdmin();
+        const added = awardRaffleTickets(db);
+        return ok({ ...raffleAdminView(db), added }, added > 0);
+      }
       case 'POST /api/admin/raffle/draw': {
         needAdmin();
-        const raffle = db.raffle;
         const count = Number(body.count);
-        if (raffle && raffle.draw) fail(409, 'Розыгрыш уже проведён');
+        if (db.raffle?.draw) fail(409, 'Розыгрыш уже проведён');
         if (!Number.isSafeInteger(count) || count < 1) fail(400, 'Укажите число победителей');
-        if (!raffle) fail(409, 'Участников пока нет');
-        for (const uid of Object.keys(raffle.entries)) awardRaffleTickets(db, uid);
+        if (count > new Set(raffleShipments(db).map((p) => p.santaId)).size) fail(400, 'Победителей больше, чем участников с номерками');
+        awardRaffleTickets(db);
+        const raffle = db.raffle;
         let pool = eligibleRaffleTickets(db);
-        if (count > new Set(pool.map((t) => t.uid)).size) fail(400, 'Победителей больше, чем участников с номерками');
         const winners = [];
         for (let i = 0; i < count; i++) {
           const ticket = pool[Math.floor(ctx.random() * pool.length)];

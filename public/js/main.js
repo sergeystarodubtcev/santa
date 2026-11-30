@@ -77,26 +77,41 @@
   }
 
   let settingsKey = '';
+  let finalConfirmed = false;
   function applySettings(s, p) {
-    const key = JSON.stringify(s) + p.drawn + p.drawing + p.confirmed;
+    const waves = (s.waves && s.waves.length ? s.waves : [{ n: 1, start: s.sendStart, end: s.sendEnd, status: 'open' }]);
+    const now = Date.now();
+    const final = waves.find((w) => w.n === SantaCore.FINAL_WAVE);
+    const live = waves.filter((w) => w.status !== 'closed');
+    const cur = final || live.find((w) => Date.parse(w.end) > now) || live[live.length - 1] || waves[0];
+    finalConfirmed = !!final && (final.confirmed || p.confirmed === final.n);
+    const drawAt = !finalConfirmed && final?.status === 'open' && p.drawing !== final.n && Date.parse(final.drawAt) > now ? final.drawAt : null;
+    const shipAt = Date.parse(cur.end) > now ? cur.end : null;
+    const key = JSON.stringify([s, p.drawn, p.drawing, p.confirmed, drawAt, shipAt]);
     if (key === settingsKey) return;
     settingsKey = key;
-    // волны: на таймерах — ближайшая действующая (у которой ещё не прошёл конец отправки)
-    const waves = (s.waves && s.waves.length ? s.waves : [{ n: 1, start: s.sendStart, end: s.sendEnd, status: 'open' }]);
-    const live = waves.filter((w) => w.status !== 'closed');
-    const cur = live.find((w) => Date.parse(w.end) > Date.now()) || live[live.length - 1] || waves[0];
     const W = (w) => (w.n === 1 ? 'Первая волна' : `${w.n}-я волна`);
     const range = (w) => `с ${FX.fmtDate(w.start)} по ${FX.fmtDate(w.end)}`;
     cdTimers.forEach(clearInterval);
-    cdTimers = [FX.countdown($('[data-cd1]'), cur.start), FX.countdown($('[data-cd2]'), cur.end)];
-    $('[data-tm-title]').textContent = `⏳ Сроки отправки · ${W(cur).toLowerCase()}`;
-    $('[data-cd1-label]').textContent = FX.fmtDate(cur.start);
-    $('[data-cd2-label]').textContent = FX.fmtDate(cur.end);
+    cdTimers = [];
+    function renderTimer(row, title, target, fallback) {
+      $('[data-tm-name]', row).textContent = title;
+      $('[data-tm-date]', row).textContent = target ? FX.fmtDateTime(target) : fallback;
+      const timer = $('[data-tm-clock]', row);
+      timer.hidden = !target;
+      if (target) cdTimers.push(FX.countdown(timer, target));
+    }
+    const drawRow = $('[data-tm-draw]');
+    drawRow.hidden = !drawAt;
+    if (drawAt) renderTimer(drawRow, 'До финальной жеребьёвки', drawAt);
+    renderTimer($('[data-tm-ship]'), shipAt ? 'До конца отправки' : 'Срок отправки прошёл',
+      shipAt, FX.fmtDateTime(cur.end));
+    $('[data-tm-title]').textContent = `⏳ Расписание · ${W(cur).toLowerCase()}`;
     $('[data-waves-strip]').innerHTML = waves.map((w) => `<div class="wave-chip ${w === cur ? 'cur' : ''} ${w.status === 'closed' || Date.parse(w.end) < Date.now() ? 'past' : ''}">
       <span class="wave-ico">🌊</span><span><small>${w.n}-я волна</small><b>${FX.fmtDate(w.start)} — ${FX.fmtDate(w.end)}</b></span></div>`).join('');
     $('[data-step-dates]').textContent = waves.length > 1 ? 'в сроки своей волны' : range(waves[0]);
     $('[data-dates]').innerHTML = waves.map((w) => `<b>${W(w)}:</b> отправка ${range(w)}.`).join('<br>')
-      + (waves.length > 1 ? '<br>Кто записался после жеребьёвки — попадает в следующую волну.' : '') + ' Не успели — организаторы узнают.';
+      + (!final && waves.length > 1 ? '<br>Кто записался после жеребьёвки — попадает в следующую волну.' : '') + ' Не успели — организаторы узнают.';
     if (s.budgetMin || s.budgetMax) {
       const b = s.budgetMin && s.budgetMax ? `от ${s.budgetMin} до ${s.budgetMax} ₽` : s.budgetMin ? `от ${s.budgetMin} ₽` : `до ${s.budgetMax} ₽`;
       $('[data-budget]').innerHTML = `Сумма подарка: <b>${b}</b>. Главное — внимание и хороший кофе.`;
@@ -110,15 +125,24 @@
     const cw = p.confirmed ? waves.find((w) => w.n === p.confirmed) : null;
     const soon = waves.find((w) => w.status === 'open' && w.drawAt && Date.parse(w.drawAt) > Date.now());
     const wn = (w) => (w.n > 1 ? ` ${w.n}-й волны` : '');
-    if (dw) { ds.className = 'draw-status drawing'; ds.innerHTML = `🎲 Сейчас идёт жеребьёвка${wn(dw)} — организаторы проверяют пары. Скоро результаты появятся в личных кабинетах.`; }
+    if (finalConfirmed) {
+      ds.className = 'draw-status done';
+      ds.innerHTML = '<span>🎁 Финальная жеребьёвка прошла! У каждого Санты есть тот, кого он порадует подарком. Загляните в <a href="cabinet.html">личный кабинет</a>, чтобы узнать, кому вы дарите, посмотреть сроки своей волны и отметить отправку.</span>';
+    }
+    else if (dw) { ds.className = 'draw-status drawing'; ds.innerHTML = `🎲 Сейчас идёт жеребьёвка${wn(dw)} — организаторы проверяют пары. Скоро результаты появятся в личных кабинетах.`; }
     else if (cw && cw.status !== 'closed') { ds.className = 'draw-status done'; ds.innerHTML = `✅ Жеребьёвка${wn(cw)} проведена! <a href="cabinet.html">Заходите в личный кабинет</a> — там ваш получатель.`; }
     else if (soon) { ds.className = 'draw-status soon'; ds.innerHTML = `🎲 Жеребьёвка${wn(soon)}: ${FX.fmtDateTime(soon.drawAt)}`; }
-    ds.hidden = !(dw || (cw && cw.status !== 'closed') || soon);
+    ds.hidden = !(finalConfirmed || dw || (cw && cw.status !== 'closed') || soon);
     // после первой жеребьёвки — запись в открытую волну или в лист ожидания следующей
     const later = p.drawn && s.round2Open && s.regOpen;
     const ow = later && s.openWave ? waves.find((w) => w.n === s.openWave) : null;
     const closed = !s.regOpen || (p.drawn && !later);
-    if (later && !(me && me.participation)) {
+    $('[data-hero-join]').hidden = finalConfirmed;
+    if (finalConfirmed) {
+      $('[data-join-label]').innerHTML = 'Личный<br>кабинет';
+      $('.join-sub').textContent = 'Третья волна стала финальной. Пары уже в личных кабинетах.';
+      $('[data-join-note]').textContent = 'Здесь можно узнать, кому вы дарите, и отметить отправку подарка.';
+    } else if (later && !(me && me.participation)) {
       if (ow) {
         $('[data-join-label]').innerHTML = `Записаться<br>в ${ow.n}-ю волну`;
         $('.join-sub').innerHTML = `Первая жеребьёвка уже прошла — но ещё не поздно! Записывайтесь в <b>${ow.n}-ю волну</b>: отправка подарков ${range(ow)}.`;
@@ -264,6 +288,10 @@
   // ---------- the mega button ----------
   const megaBtn = $('[data-join-btn]');
   megaBtn.addEventListener('click', () => {
+    if (finalConfirmed) {
+      location.href = 'cabinet.html';
+      return;
+    }
     if (megaBtn.classList.contains('pouring')) return;
     megaBtn.classList.add('pouring');
     document.body.classList.add('flash');
@@ -281,6 +309,6 @@
     }
     await loadPublic();
     setInterval(loadPublic, 15000);
-    if (location.hash === '#join' && new URLSearchParams(location.search).has('open')) openModal();
+    if (!finalConfirmed && location.hash === '#join' && new URLSearchParams(location.search).has('open')) openModal();
   })();
 })();

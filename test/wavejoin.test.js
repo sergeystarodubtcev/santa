@@ -346,6 +346,26 @@ test('розыгрыш: один номерок на волну, повторн�
   assert.throws(() => call(db, 'POST', '/api/admin/raffle/draw', { count: 2 }, admin), /уже проведён/);
 });
 
+test('розыгрыш автоматически учитывает старые отправки и не выдаёт повторных номерков', () => {
+  const db = core.emptyDb();
+  const ids = [0, 1, 2, 3].map((i) => user(db, i));
+  call(db, 'POST', '/api/admin/shuffle', {}, admin);
+  call(db, 'POST', '/api/admin/wave-confirm', { n: 1 }, admin);
+  const oldSend = (id, date) => Object.assign(db.pairs.find((p) => p.santaId === id), { status: 'sent', sentAt: Date.parse(date) });
+  oldSend(ids[0], '2026-12-09T23:59:59+03:00');
+  oldSend(ids[1], '2026-12-10T00:00:00+03:00');
+  assert.equal(core.tick(db, ctx), true);
+  assert.equal(core.tick(db, ctx), false);
+  assert.deepEqual(call(db, 'GET', '/api/raffle', null, as(ids[0])).tickets, [{ round: 1, number: 1 }]);
+  assert.deepEqual(call(db, 'GET', '/api/raffle', null, as(ids[1])).tickets, []);
+  oldSend(ids[2], '2026-12-08T10:00:00+03:00');
+  assert.equal(call(db, 'POST', '/api/admin/raffle/sync', {}, admin).added, 1);
+  assert.equal(call(db, 'POST', '/api/admin/raffle/sync', {}, admin).added, 0);
+  oldSend(ids[3], '2026-12-08T10:00:00+03:00');
+  assert.equal(call(db, 'POST', '/api/admin/raffle/draw', { count: 3 }, admin).draw.winners.length, 3);
+  assert.equal(call(db, 'POST', '/api/admin/raffle/sync', {}, admin).added, 0);
+});
+
 test('регистрация из розыгрыша закрепляет новые реквизиты и открывает условия', () => {
   const db = core.emptyDb();
   msg(db, 903, '/start raffle');
