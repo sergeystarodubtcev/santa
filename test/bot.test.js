@@ -225,16 +225,69 @@ test('«Кому я дарю» в боте: сначала пожелания, �
   assert.match(t, /<tg-spoiler>ПВЗ Ozon, Казань 1<\/tg-spoiler>/);
   assert.match(t, /<tg-spoiler>\+79554000001<\/tg-spoiler>/);
   assert.ok(!t.includes('Секретов') && !t.includes('@spoil_1'), 'ФИО и ник получателя скрыты');
-  // кнопка «Уточнить у организатора» — организаторам уходят данные пары
+  // Кнопка открывает поддержку по выбранной волне.
   db.tgAdmins = [990];
   const kb = r.out.find((o) => o.reply_markup && o.reply_markup.inline_keyboard).reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
   assert.ok(kb.includes('ask:1'));
   const n0 = db.notifications.length;
   const a = bot.handleUpdate(db, ctx, { update_id: 2, callback_query: { id: 'c2', data: 'ask:1', from: { id: 901 }, message: { chat: { id: 901, type: 'private' } } } });
-  assert.match(a.out.map((o) => o.text).join(' '), /Организатор уже знает/);
-  const note = db.notifications.slice(n0).find((x) => x.userId === '@admins');
-  assert.match(note.text, /просит уточнить данные[\s\S]*Секретов Секрет 1[\s\S]*ПВЗ Ozon, Казань 1/);
+  assert.match(texts(a), /Постараюсь ответить/);
+  assert.ok(a.out.every((o) => o.chat_id !== 990));
+  assert.equal(db.notifications.length, n0);
+  const request = msg(db, 901, 'Пришли данные получателя');
+  assert.deepEqual(request.out.map((o) => o.chat_id), [901, 990]);
+  assert.match(request.out[0].text, /ПВЗ Ozon, Казань 1/);
+  assert.match(request.out[1].text, /Ответ бота: проверил данные для отправки/);
+  assert.doesNotMatch(request.out[1].text, /Казань 1/);
   // сайт: тот же вопрос с текстом
   core.handle(db, Object.assign({}, ctx, { userId: db.users[0].id }), 'POST', '/api/ask-organizer', { round: 1, text: 'нет города' });
   assert.match(db.notifications.pop().text, /Вопрос: нет города/);
+});
+
+
+test('поддержка просит подтвердить отправку и пересылает нерешённый вопрос с действиями', () => {
+  const db = core.emptyDb();
+  db.tgAdmins = [990];
+  const admin = { isAdmin: true };
+  for (const i of [1, 2]) {
+    const { user } = site(db, 'POST', '/api/register', { name: 'Санта ' + i,
+      phone: '+7955400222' + i, tg: 'help_santa' + i, password: 'qwerty1', pdConsent: true });
+    site(db, 'POST', '/api/participate', { fullName: 'Иванов Иван Иванович', address: 'ПВЗ Ozon, Москва, Тверская ' + i,
+      prefs: 'coffee', agree: true }, { userId: user.id });
+    db.users.at(-1).tgChatId = 900 + i;
+  }
+  site(db, 'POST', '/api/admin/shuffle', {}, admin);
+  site(db, 'POST', '/api/admin/wave-confirm', { n: 1 }, admin);
+  const button = (response, prefix) => response.out.flatMap((o) => o.reply_markup?.inline_keyboard?.flat() || [])
+    .find((b) => b.callback_data?.startsWith(prefix)).callback_data;
+
+  assert.deepEqual(msg(db, 901, '/start help').out.map((o) => o.chat_id), [901]);
+  const confirmation = msg(db, 901, 'Не получилось отметить отправку, посылку уже отправил');
+  assert.deepEqual(confirmation.out.map((o) => o.chat_id), [901]);
+  const ownPair = db.pairs.find((p) => p.santaId === db.users[0].id);
+  assert.equal(ownPair.status, 'assigned');
+  const confirm = button(confirmation, 'help:sent:');
+  assert.match(texts(press(db, 901, confirm)), /отправка подтверждена/);
+  assert.equal(ownPair.status, 'sent');
+  const n = db.notifications.length;
+  assert.match(texts(press(db, 901, confirm)), /вопрос уже закрыт/);
+  assert.equal(db.notifications.length, n);
+
+  msg(db, 902, '/help');
+  const second = msg(db, 902, 'Подтвердите отправку подарка');
+  const escalation = press(db, 902, button(second, 'help:human:'));
+  assert.match(escalation.out.find((o) => o.chat_id === 902).text, /Передал твой вопрос/);
+  assert.match(escalation.out.find((o) => o.chat_id === 990).text, /Нужен ответ организатора/);
+  const approve = button(escalation, 'ha:sent:');
+  assert.ok(approve.length <= 64);
+  const otherPair = db.pairs.find((p) => p.santaId === db.users[1].id);
+  press(db, 901, approve);
+  assert.equal(otherPair.status, 'assigned');
+  assert.match(texts(press(db, 990, approve)), /Организатор подтвердил отправку/);
+  assert.equal(otherPair.status, 'sent');
+
+  const unknown = msg(db, 902, 'Нужна помощь с таможенной декларацией');
+  assert.match(texts(unknown), /Передал твой вопрос/);
+  assert.match(texts(press(db, 990, button(unknown, 'ha:reply:'))), /Напиши ответ/);
+  assert.match(msg(db, 990, 'Я уточню у службы доставки.').out.find((o) => o.chat_id === 902).text, /уточню у службы доставки/);
 });
