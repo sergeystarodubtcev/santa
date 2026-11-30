@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&family=Unbounded:wght@500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=20261125f">
+  <link rel="stylesheet" href="css/style.css?v=20261130a">
 </head>
 <body>
   <header class="topbar">
@@ -90,7 +90,7 @@
                 <label>Участник <input type="hidden" name="userId" data-required></label>
                 <label>Из какой волны <input type="hidden" name="from" data-required></label>
                 <label>В какую волну <input type="hidden" name="to" data-required></label>
-                <label>Получатель подарка <input type="hidden" name="recipientId"></label>
+                <label>Получатель подарка <input type="hidden" name="recipientId" data-select-prompt="Без ручного назначения"></label>
                 <div class="actions"><button type="submit" class="btn btn-primary">Проверить перевод</button>
                   <button type="button" class="btn btn-ghost" data-service-edit-form>Создать или изменить анкету</button>
                   <button type="button" class="btn btn-ghost" data-service-archive-user>Архивировать анкету</button></div>
@@ -245,7 +245,7 @@
             <div class="chips" data-pf></div>
             <div class="toolbar" style="margin:0">
               <b data-pairs-count></b>
-              <label>Волна <input type="hidden" data-chain-wave aria-label="Волна в цепочках"></label>
+              <label>Волна <input type="hidden" data-chain-wave data-select-no-empty data-select-prompt="Волна в цепочках"></label>
               <div class="actions" style="margin:0">
                 <input type="search" placeholder="Найти: ник, имя, трек" data-pair-search style="max-width:240px">
                 <button class="btn btn-ghost btn-sm" type="button" data-pf-reset>Сбросить фильтры</button>
@@ -335,9 +335,9 @@
 
   <script src="js/config.js?v=20261116f"></script>
   <script src="js/cities.js?v=20261116f"></script>
-  <script src="js/core.js?v=20261125f"></script>
-  <script src="js/api.js?v=20261125f"></script>
+  <script src="js/core.js?v=20261130a"></script>
+  <script src="js/api.js?v=20261130a"></script>
   <script src="js/fx.js?v=20261116f"></script>
-  <script src="js/admin.js?v=20261125f"></script>
+  <script src="js/admin.js?v=20261130a"></script>
 </body>
 </html>

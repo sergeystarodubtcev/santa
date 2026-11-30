@@ -163,18 +163,58 @@
   }
   const searchPickers = new WeakMap();
   const personOption = (u) => [userLabel(u), u.id, [u.phone, u.fullName, u.participation?.fullName].filter(Boolean).join(' ')];
+  const DROPDOWN_LIMIT = 10;
   function setSearchValue(field, value) {
     field.value = value ?? '';
     const picker = searchPickers.get(field);
     if (!picker) return;
-    const match = picker.options.find((o) => o.value === field.value);
-    if (!match) field.value = '';
+    const match = picker.options.find((option) => option.value === field.value);
+    field.value = match?.value || '';
+    if (picker.mode === 'select') {
+      picker.input.value = field.value;
+      return;
+    }
     picker.input.value = match?.label || '';
     picker.input.setCustomValidity(field.hasAttribute('data-required') && !match ? 'Выберите вариант из результатов поиска.' : '');
     picker.results.replaceChildren();
   }
   function fillSearch(field, options, placeholder) {
+    const mode = options.length <= DROPDOWN_LIMIT ? 'select' : 'search';
     let picker = searchPickers.get(field);
+    if (picker && picker.mode !== mode) {
+      picker.root.remove();
+      picker = null;
+    }
+    if (mode === 'select') {
+      if (!picker) {
+        const input = document.createElement('select');
+        const root = document.createElement('div');
+        root.className = 'admin-search-picker';
+        root.append(input);
+        field.after(root);
+        picker = { input, root, mode, options: [] };
+        searchPickers.set(field, picker);
+        input.addEventListener('change', () => {
+          field.value = input.value;
+          field.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      }
+      const updated = options.map(([label, value]) => ({ label, value: String(value) }));
+      const prompt = field.dataset.selectPrompt || placeholder;
+      const required = field.hasAttribute('data-required');
+      picker.input.required = required;
+      picker.input.disabled = !updated.length && !required;
+      picker.input.setAttribute('aria-label', prompt);
+      if (picker.prompt !== prompt || JSON.stringify(picker.options) !== JSON.stringify(updated)) {
+        const first = new Option(updated.length ? prompt : 'Нет вариантов', '');
+        first.disabled = required || field.hasAttribute('data-select-no-empty');
+        picker.input.replaceChildren(first, ...updated.map(({ label, value }) => new Option(label, value)));
+        picker.prompt = prompt;
+        picker.options = updated;
+      }
+      setSearchValue(field, field.value);
+      return;
+    }
     if (!picker) {
       const root = document.createElement('div');
       root.className = 'admin-search-picker';
@@ -187,7 +227,7 @@
       results.setAttribute('aria-label', 'Результаты поиска');
       root.append(input, results);
       field.after(root);
-      picker = { input, results, options: [] };
+      picker = { input, results, root, mode, options: [] };
       searchPickers.set(field, picker);
       input.addEventListener('input', () => {
         field.value = '';
@@ -851,29 +891,33 @@
     dialog.innerHTML = `<form method="dialog"><button class="btn btn-ghost btn-sm" aria-label="Закрыть">Закрыть</button></form>
       <h3>Замена получателя · Волна ${round}</h3>
       <p>Санта: ${esc(pair.santa)} · Сейчас дарит: ${esc(pair.recipient)}</p>
-      <label>Поиск по имени, ФИО или нику <input type="search" data-find autofocus autocomplete="off" maxlength="100"></label>
-      <div class="recipient-suggestions" data-candidates aria-label="Подсказки получателя"></div>
+      <label>Новый получатель <input type="hidden" data-find data-select-prompt="Выберите получателя"></label>
       <p data-plan class="muted" aria-live="polite">Выберите получателя, чтобы увидеть изменения в цепочке.</p>
       <div class="actions"><button class="btn btn-primary" type="button" data-save>Подтвердить замену</button></div>`;
-    const input = $('[data-find]', dialog);
-    const suggestions = $('[data-candidates]', dialog);
+    const field = $('[data-find]', dialog);
     const save = $('[data-save]', dialog);
     const summary = $('[data-plan]', dialog);
-    const indexed = people.map((u) => ({ u, words: searchWords(`${u.name} ${u.tg} ${u.participation.fullName || ''}`) }));
-    let recipientId = '';
     let revision = null;
     let request = 0;
-    function resetPlan() {
-      save.disabled = true;
+    const body = () => ({ action: 'replace', userId: santaId, recipientId: field.value, round });
+    const options = people.map((user) => {
+      const [label, id, aliases] = personOption(user);
+      return [label + (taken.has(id) ? ' · уже есть Санта' : ''), id, aliases];
+    });
+    fillSearch(field, options, 'Поиск по имени, ФИО или нику');
+    const control = searchPickers.get(field).input;
+    save.disabled = true;
+    control.addEventListener('input', () => {
       revision = null;
-      return ++request;
-    }
-    const body = () => ({ action: 'replace', userId: santaId, recipientId, round });
-    async function choose(user) {
-      const current = resetPlan();
-      recipientId = user.id;
-      input.value = userLabel(user);
-      suggestions.replaceChildren();
+      request++;
+      save.disabled = true;
+      summary.textContent = 'Выберите получателя, чтобы увидеть изменения в цепочке.';
+    });
+    field.addEventListener('change', async () => {
+      const current = ++request;
+      revision = null;
+      save.disabled = true;
+      if (!field.value) return;
       summary.textContent = 'Проверяем цепочку…';
       try {
         const plan = await Api.post('/api/admin/chain', body(), A);
@@ -882,33 +926,6 @@
         summary.textContent = plan.summary;
         save.disabled = false;
       } catch (e) { if (request === current) summary.textContent = e.message; }
-    }
-    function render() {
-      resetPlan();
-      recipientId = '';
-      suggestions.replaceChildren();
-      const query = searchWords(input.value);
-      if (!query.length) {
-        summary.textContent = 'Начните вводить имя, ФИО или ник.';
-        return;
-      }
-      const matches = indexed.map(({ u, words }) => ({ u, score: recipientSearchScore(query, words) }))
-        .filter(({ score }) => Number.isFinite(score)).sort((a, b) => a.score - b.score || a.u.name.localeCompare(b.u.name)).slice(0, 8);
-      summary.textContent = matches.length ? 'Выберите подсказку для предпросмотра цепочки.' : 'Совпадений нет.';
-      for (const { u } of matches) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'btn btn-ghost btn-sm';
-        button.textContent = userLabel(u) + (taken.has(u.id) ? ' · уже есть Санта' : '');
-        button.addEventListener('click', () => choose(u));
-        suggestions.append(button);
-      }
-    }
-    input.addEventListener('input', render);
-    input.addEventListener('keydown', (event) => {
-      if (event.key !== 'ArrowDown' || !suggestions.firstElementChild) return;
-      event.preventDefault();
-      suggestions.firstElementChild.focus();
     });
     save.addEventListener('click', async () => {
       if (!revision) return;
@@ -917,9 +934,9 @@
       else save.disabled = false;
     });
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
-    render();
     document.body.append(dialog);
     dialog.showModal();
+    focusSearch(field);
   }
 
   function renderPairs() {
@@ -1163,7 +1180,7 @@
     if (!['all', 'raffle', 'service'].includes(curWave) && !wave()) curWave = 'all';
     const sw = $('[data-wave-switch]');
     sw.hidden = false;
-    if (!$('[data-section-search]', sw)) sw.innerHTML = '<input type="hidden" data-section-search>';
+    if (!$('[data-section-search]', sw)) sw.innerHTML = '<input type="hidden" data-section-search data-select-no-empty data-select-prompt="Раздел админки">';
     const field = $('[data-section-search]', sw);
     const waves = state.waves || [];
     const options = [['Все волны', 'all'], ...waves.map((w) => [`Волна ${w.n}`, w.n]),

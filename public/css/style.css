@@ -829,3 +829,4 @@ td small { display: block; }
 .wave-switch .admin-search-picker { width: min(15rem, 44vw); }
 .bc-button-groups { display: grid; gap: .75rem; }
 .bc-button-groups .field-label { display: block; margin-bottom: .3rem; }
+.admin-search-picker select { width: 100%; }
