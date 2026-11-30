@@ -118,16 +118,16 @@ test('бот: журнал админам, «Помощь администрат
   const url = bot.linkUrl(ids[1], true);
   assert.match(url, /start=help-/);
   let r = msg(db, 501, '/start ' + url.split('start=')[1], { username: 'user_1' });
-  assert.ok(r.out.some((o) => o.chat_id === 501 && /передам всё организатору/.test(o.text)));
-  const toAdmin = r.out.find((o) => o.chat_id === 999);
-  assert.match(toAdmin.text, /@user_1<\/b> открыл «Помощь администратора»[\s\S]*его Санта: @user_0 \(отправлено\)[\s\S]*\/reply @user_1/);
+  assert.deepEqual(r.out.map((o) => o.chat_id), [501]);
+  assert.match(r.out[0].text, /Постараюсь ответить/);
   r = msg(db, 501, 'Я переезжаю, посылку не заберу', { username: 'user_1' });
-  assert.ok(r.out.some((o) => o.chat_id === 999 && /@user_1<\/b> \(U1\):\nЯ переезжаю/.test(o.text)));
+  assert.match(r.out[0].text, /Передал твой вопрос/);
+  assert.ok(r.out.some((o) => o.chat_id === 999 && /@user_1 · U1[\s\S]*Я переезжаю/.test(o.text)));
   // фото — пересылается
   r = bot.handleUpdate(db, ctx, { update_id: ++upd, message: { message_id: 77, chat: { id: 501, type: 'private' }, from: { id: 501, username: 'user_1' }, photo: [{}] } });
   assert.ok(r.out.some((o) => o.method === 'forwardMessage' && o.chat_id === 999 && o.message_id === 77));
   r = msg(db, 501, '✅ Готово');
-  assert.match(r.out[0].text, /Организатор ответит здесь/);
+  assert.match(r.out[0].text, /Организаторы ответят здесь/);
   // ответ админа
   r = msg(db, 999, '/reply @user_1 Поменяю адрес вручную, не переживай');
   assert.ok(r.out.some((o) => o.chat_id === 501 && /Ответ организатора[\s\S]*не переживай/.test(o.text)));
@@ -136,7 +136,9 @@ test('бот: журнал админам, «Помощь администрат
   assert.ok(!r.out.some((o) => o.chat_id !== 501));
   // кнопка помощи для незарегистрированного
   r = msg(db, 777, '🆘 Помощь администратора', { username: 'stranger' });
-  assert.ok(r.out.some((o) => o.chat_id === 999 && /@stranger<\/b> открыл/.test(o.text)));
+  assert.deepEqual(r.out.map((o) => o.chat_id), [777]);
+  r = msg(db, 777, 'Не могу найти письмо от службы доставки', { username: 'stranger' });
+  assert.ok(r.out.some((o) => o.chat_id === 999 && /Участник: @stranger/.test(o.text)));
 });
 
 test('профиль: можно исправить ник, имя и телефон; занятые не даём; после жеребьёвки — админу в журнал', () => {
