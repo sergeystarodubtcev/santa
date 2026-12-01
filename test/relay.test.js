@@ -14,6 +14,9 @@ test('ретранслятор бота: полная короткая смен�
   assert.match(out, /SENT .*Из очереди/);
   assert.match(out, /SENT .*Тест/);
   assert.match(out, /PHOTOFILE 9 QR 4/, 'фото с сайта — загружено в Telegram файлом');
+  assert.match(out, /PHOTOFILE -10012345 Розыгрыш 4/);
+  assert.match(out, /POSTBUTTONS .*https:\/\/t\.me\/test_bot\?start=raffle/);
+  assert.match(out, /POSTRESULT .*"status":"published".*https:\/\/t\.me\/test_channel\/17/);
   assert.match(out, /STORED FILE1 data:image\/jpeg;base64,/, 'фото из бота — скачано и отдано сайту');
   assert.match(out, /Смена закончилась/);
 });
