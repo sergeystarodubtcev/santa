@@ -261,14 +261,19 @@ test('поддержка просит подтвердить отправку и
   const button = (response, prefix) => response.out.flatMap((o) => o.reply_markup?.inline_keyboard?.flat() || [])
     .find((b) => b.callback_data?.startsWith(prefix)).callback_data;
 
-  msg(db, 901, '/start help');
   const incomingQuestion = 'А что с моим заказом? Отправил ли его человек или нет?';
   const incoming = msg(db, 901, incomingQuestion);
   const exactAnswer = incoming.out.find((o) => o.chat_id === 901).text;
+  assert.match(exactAnswer, /^Санта 1, привет!/);
+  assert.match(exactAnswer, /Санта ещё не отметил отправку/);
   assert.match(exactAnswer, /15 декабря/);
   assert.equal(button(incoming, 'msg:s:'), 'msg:s:1');
   assert.ok(incoming.out.some((o) => o.chat_id === 990 && o.text === exactAnswer));
   assert.ok(incoming.out.some((o) => o.chat_id === 990 && o.text.endsWith(incomingQuestion)));
+  const problem = press(db, 901, button(incoming, 'help:santa:'));
+  assert.equal(button(problem, 'whom'), 'whom');
+  assert.match(problem.out.find((o) => o.chat_id === 990).text, /Нужен ответ организатора/);
+  assert.equal(button(msg(db, 901, 'Санта'), 'whom'), 'whom');
   assert.match(press(db, 901, 'msg:s:1').out.find((o) => o.chat_id === 901).text, /Следующее сообщение отправится анонимно/);
   msg(db, 901, '/help');
   const confirmation = msg(db, 901, 'Не получилось отметить отправку, посылку уже отправил');
@@ -294,9 +299,27 @@ test('поддержка просит подтвердить отправку и
   assert.equal(otherPair.status, 'assigned');
   assert.match(texts(press(db, 990, approve)), /Организатор подтвердил отправку/);
   assert.equal(otherPair.status, 'sent');
+  assert.match(msg(db, 902, '📦 Где мой заказ?').out[0].text, /Санта отметил отправку/);
+  site(db, 'POST', '/api/pickup', { round: 1, code: '2468' }, { userId: db.users[0].id });
+  assert.match(msg(db, 902, incomingQuestion).out[0].text, /подарок уже в пункте выдачи/);
 
   const unknown = msg(db, 902, 'Нужна помощь с таможенной декларацией');
   assert.match(texts(unknown), /Передал твой вопрос/);
   assert.match(texts(press(db, 990, button(unknown, 'ha:reply:'))), /Напиши ответ/);
-  assert.match(msg(db, 990, 'Я уточню у службы доставки.').out.find((o) => o.chat_id === 902).text, /уточню у службы доставки/);
+  const preview = msg(db, 990, 'Я уточню у службы доставки.');
+  assert.ok(preview.out.every((o) => o.chat_id !== 902));
+  const pickAction = preview.out[0].reply_markup.inline_keyboard.flat().find((b) => b.text.includes('Добавить кнопки')).callback_data;
+  const choices = press(db, 990, pickAction);
+  const option = (kind) => choices.out.at(-1).reply_markup.inline_keyboard.flat().find((b) => b.callback_data.endsWith(':toggle:' + kind)).callback_data;
+  press(db, 990, option('chatSanta'));
+  press(db, 990, option('chatRecipient'));
+  const configured = press(db, 990, option('qr'));
+  const send = configured.out.at(-1).reply_markup.inline_keyboard.flat().find((b) => b.callback_data.endsWith(':send')).callback_data;
+  assert.ok(press(db, 901, send).out.every((o) => o.chat_id !== 902));
+  const organizerReply = press(db, 990, send).out.find((o) => o.chat_id === 902);
+  assert.match(organizerReply.text, /уточню у службы доставки/);
+  assert.deepEqual(organizerReply.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['chat:s', 'chat:r', 'pick:choose']);
+  const qrFlow = press(db, 902, 'pick:choose');
+  assert.ok(qrFlow.out.some((o) => o.reply_markup?.inline_keyboard.flat().some((b) => b.callback_data === 'pick:1')));
+  assert.ok(press(db, 990, send).out.every((o) => o.chat_id !== 902));
 });

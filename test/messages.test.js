@@ -68,6 +68,42 @@ test('лимит 30 сообщений в сутки', () => {
   assert.throws(() => call(db, 'POST', '/api/msg', { to: 'recipient', text: 'ещё' }, { userId: ids[0] }), /Слишком много/);
 });
 
+test('фото с подписью и альбом остаются анонимными и доступны только участникам пары', () => {
+  const { db, ids } = seed();
+  const santa = ids[0];
+  const recipient = pairOf(db, santa).recipientId;
+  const other = ids.find((id) => id !== santa && id !== recipient);
+  const chat = { id: 700, type: 'private' };
+  const targetChat = db.users.find((u) => u.id === recipient).tgChatId;
+  const from = { id: 700 };
+  bot.handleUpdate(db, ctx, { update_id: 1, callback_query: { id: 'm', data: 'msg:r:1', from, message: { chat } } });
+  const start = db.notifications.length;
+  const photo = (n, group, caption) => bot.handleUpdate(db, ctx, { update_id: n, message: {
+    chat, from, message_id: n, photo: [{ file_id: 'photo-' + n }], media_group_id: group, caption,
+  } });
+  photo(2, 'album', 'Подойдёт <такая> упаковка?');
+  photo(3, 'album');
+  photo(4, 'different-album');
+  const sent = bot.pushNotifications(db, db.notifications.slice(start), santa);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent.map((m) => [m.method, m.chat_id, m.photo]), [['sendPhoto', targetChat, 'photo-2'], ['sendPhoto', targetChat, 'photo-3']]);
+  assert.match(sent[0].caption, /Ваш Тайный Санта пишет\n\nПодойдёт <такая> упаковка\?/);
+  assert.equal(sent[0].reply_markup.inline_keyboard[0][0].callback_data, 'msg:s:1');
+  assert.ok(sent.every((m) => !JSON.stringify(m).includes('from_chat_id') && !JSON.stringify(m).includes('Чат0')));
+  assert.deepEqual(core.tgPhotosNeeded(db), ['photo-2', 'photo-3']);
+  const photoId = 'a'.repeat(24);
+  core.storeTgPhoto(db, 'photo-2', photoId);
+  assert.equal(core.photoAccess(db, santa, false, photoId), true);
+  assert.equal(core.photoAccess(db, recipient, false, photoId), true);
+  assert.equal(core.photoAccess(db, other, false, photoId), false);
+  assert.equal(core.photoAccess(db, null, true, photoId), false);
+  assert.throws(() => call(db, 'POST', '/api/msg', { to: 'recipient', tgPhoto: ' чужое-фото ' }, { userId: santa }), /Напишите сообщение/);
+  const me = call(db, 'GET', '/api/me', null, { userId: recipient });
+  assert.equal(me.incomings[0].messages[0].photoId, photoId);
+  assert.equal(me.incomings[0].messages[1].hasPhoto, true);
+  assert.ok(!JSON.stringify(me).includes('photo-2'));
+});
+
 test('«Дополнить пожелания» и правка анкеты — Санте уведомление', () => {
   const { db, ids } = seed();
   const rec = ids[1];

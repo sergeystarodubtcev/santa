@@ -267,9 +267,11 @@
   // какие фото из бота ещё не скачаны (для ретранслятора)
   function tgPhotosNeeded(db, limit) {
     const map = tgMapOf(db), bad = db.tgPhotoFail || {};
-    const all = [];
-    for (const p of db.pairs) [p.tgPhoto].concat(pickupTgAll(p)).forEach((f) => { if (f && !map[f] && (bad[f] || 0) < 3 && !all.includes(f)) all.push(f); });
-    return all.slice(0, limit || 5);
+    const all = new Set();
+    const add = (file) => { if (file && !map[file] && (bad[file] || 0) < 3) all.add(file); };
+    for (const p of db.pairs) [p.tgPhoto, ...pickupTgAll(p)].forEach(add);
+    for (const msg of db.messages || []) add(msg.tgPhoto);
+    return [...all].slice(0, limit || 5);
   }
   function storeTgPhoto(db, fileId, photoId) {
     db.tgPhotoMap = Object.assign({}, db.tgPhotoMap, { [fileId]: photoId });
@@ -280,10 +282,12 @@
   }
   function photoAccess(db, uid, isAdmin, id) {
     if (!id) return false;
-    const p = db.pairs.find((x) => trackPhotoOf(db, x) === id || sitePickupPhotos(db, x).includes(id));
-    if (!p) return false;
-    if (isAdmin) return true;
-    return !!uid && published(db, pairRound(p)) && (p.santaId === uid || (p.recipientId === uid && p.status !== 'assigned'));
+    if (db.pairs.some((p) => (trackPhotoOf(db, p) === id || sitePickupPhotos(db, p).includes(id))
+      && (isAdmin || (!!uid && published(db, pairRound(p)) && (p.santaId === uid || (p.recipientId === uid && p.status !== 'assigned')))))) return true;
+    const map = tgMapOf(db);
+    return (db.messages || []).some((msg) => msg.tgPhoto && map[msg.tgPhoto] === id
+      && (uid === msg.santaId || uid === msg.recipientId) && published(db, msg.round)
+      && db.pairs.some((p) => p.santaId === msg.santaId && p.recipientId === msg.recipientId && pairRound(p) === msg.round));
   }
 
   // ---------- анонимная переписка: Санта ↔ получатель (по паре конкретной волны) ----------
@@ -296,24 +300,29 @@
     if (!pair || !published(db, pairRound(pair))) fail(404, to === 'recipient' ? 'У вас пока нет получателя' : 'У вас пока нет Тайного Санты');
     const peer = to === 'recipient' ? pair.recipientId : pair.santaId;
     if (pair.failed || (body.expectedPeer && peer !== body.expectedPeer)) fail(409, 'Пара изменилась. Откройте переписку заново.');
-    const text = str(body.text, 1000);
-    if (!text) fail(400, 'Напишите сообщение');
+    const tgPhoto = ctx.telegram ? str(body.tgPhoto, 512) : '';
+    const text = str(body.text, tgPhoto ? 1024 : 1000);
+    if (!text && !tgPhoto) fail(400, 'Напишите сообщение');
     const r = pairRound(pair);
     db.messages = db.messages || [];
     const from = to === 'recipient' ? 'santa' : 'recipient';
     const today = db.messages.filter((m) => m.santaId === pair.santaId && m.recipientId === pair.recipientId && m.round === r && m.from === from && ctx.now() - m.at < DAY);
     if (today.length >= 30) fail(429, 'Слишком много сообщений за сутки — продолжите завтра');
     const msg = { id: newId(ctx), round: r, santaId: pair.santaId, recipientId: pair.recipientId, from, text, at: ctx.now() };
+    if (tgPhoto) msg.tgPhoto = tgPhoto;
     db.messages.push(msg);
     if (db.messages.length > 5000) db.messages = db.messages.slice(-5000);
     const target = to === 'recipient' ? pair.recipientId : pair.santaId;
     const wtag = r > 1 ? ` (${r}-я волна)` : '';
-    notify(db, ctx, target, (to === 'recipient' ? `💬 Ваш Тайный Санта пишет${wtag}: «${text}»` : `💬 Ваш получатель пишет${wtag}: «${text}»`), 'msg', 'msg');
-    db.notifications[db.notifications.length - 1].msg = { round: r, reply: to === 'recipient' ? 'santa' : 'recipient' };
+    const heading = to === 'recipient' ? `💬 Ваш Тайный Санта пишет${wtag}` : `💬 Ваш получатель пишет${wtag}`;
+    notify(db, ctx, target, `${heading}: ${text ? '«' + text + '»' : '📷 Фото'}`, 'msg', 'msg');
+    db.notifications[db.notifications.length - 1].msg = { round: r, reply: to === 'recipient' ? 'santa' : 'recipient',
+      ...(tgPhoto ? { tgPhoto, heading, caption: text } : {}) };
     return msg;
   }
   const threadOf = (db, p) => (db.messages || []).filter((m) => m.santaId === p.santaId && m.recipientId === p.recipientId && m.round === pairRound(p)).slice(-40)
-    .map((m) => ({ from: m.from, text: m.text, at: m.at }));
+    .map((m) => ({ from: m.from, text: m.text, at: m.at,
+      ...(m.tgPhoto ? { photoId: tgMapOf(db)[m.tgPhoto] || null, hasPhoto: true } : {}) }));
 
   // «➕ Дополнить пожелания»: дописывается к анкете (и к анкетам волн); Санты — сразу в курсе
   function addWishes(db, ctx, uid, body) {
@@ -1355,7 +1364,8 @@
       photoId: incoming.status !== 'assigned' ? trackPhotoOf(db, incoming) : null, tgPhoto: incoming.status !== 'assigned' && !!incoming.tgPhoto && !trackPhotoOf(db, incoming) };
     out.deadline = deadlineNotice(db, now, mine);
     out.drawing = db.pairs.some((p) => (p.santaId === userId || p.recipientId === userId) && (waveOf(db, pairRound(p)) || {}).status === 'drawing');
-    out.notifications = db.notifications.filter((n) => (n.userId === userId || n.userId === '*') && !n.hideOnSite).slice(-30).reverse();
+    out.notifications = db.notifications.filter((n) => (n.userId === userId || n.userId === '*') && !n.hideOnSite).slice(-30).reverse()
+      .map((n) => n.msg?.tgPhoto ? { ...n, msg: { round: n.msg.round, reply: n.msg.reply } } : n);
     out.settings = publicSettings(db);
     return out;
   }
