@@ -11,6 +11,7 @@
  * Переменные: TG_BOT_TOKEN, SITE_API (адрес сайта/шлюза), RUN_MINUTES (сколько работать, по умолчанию 340).
  */
 const crypto = require('node:crypto');
+const { publishRafflePost } = require('../cloud/raffle-post.js');
 
 const TOKEN = process.env.TG_BOT_TOKEN;
 const API = (process.env.SITE_API || '').replace(/\/$/, '');
@@ -35,7 +36,7 @@ async function tg(method, payload) {
   }
   return null;
 }
-async function site(path, body) {
+async function site(path, body, allowMissing = false) {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const r = await fetch(API + path, {
@@ -43,6 +44,7 @@ async function site(path, body) {
         body: JSON.stringify(body || {}), signal: AbortSignal.timeout(60000),
       });
       if (r.ok) return r.json();
+      if (allowMissing && r.status === 404) return {};
       log('site', path, r.status, (await r.text()).slice(0, 200));
       if (r.status === 403) return { out: [] };
     } catch (e) { log('site', path, 'network', e.message); }
@@ -100,6 +102,13 @@ async function deliver(out) {
   }
 }
 
+async function deliverRafflePost() {
+  const { post } = await site('/api/tg/raffle-post', {}, true);
+  if (!post) return;
+  const result = await publishRafflePost(fetch, TOKEN, post);
+  await site('/api/tg/raffle-post', { id: post.id, ...result });
+}
+
 // Слежение за страницами: проверку делает облако (из России — российские магазины закрыты для зарубежных
 // серверов). Раз в минуту спрашиваем; когда страница появится, облако один раз пришлёт сообщение админам.
 const WATCH = [
@@ -148,6 +157,7 @@ async function checkWatch() {
       lastOutbox = Date.now();
       const q = await site('/api/tg/outbox');
       if (q.out && q.out.length) { log('уведомлений из очереди:', q.out.length); await deliver(q.out); }
+      await deliverRafflePost();
       await syncPhotos();
     }
     const updates = await tg('getUpdates', { offset, timeout: 20, allowed_updates: ['message', 'callback_query'] });
