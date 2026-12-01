@@ -15,6 +15,7 @@ let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
 const { createBot, imgSig } = require('./bot.js');
+const { rafflePostInput, publishRafflePost } = require('./raffle-post.js');
 
 const BUCKET = process.env.BUCKET;
 const TG_TOKEN = process.env.TG_BOT_TOKEN || '';
@@ -64,15 +65,51 @@ const DB_KEY = 'data/db.json';
 const TOKEN_TTL = 1000 * 60 * 60 * 24 * 60;
 
 // ---------- Object Storage ----------
-async function s3(method, key, token, body, type) {
+async function s3(method, key, token, body, type, options = {}) {
   const r = await fetch(`${S3}/${BUCKET}/${key}`, {
     method,
-    headers: Object.assign({ 'X-YaCloud-SubjectToken': token }, body != null ? { 'Content-Type': type || 'application/json' } : {}),
+    headers: Object.assign({ 'X-YaCloud-SubjectToken': token }, body != null ? { 'Content-Type': type || 'application/json' } : {}, options.headers),
     body,
   });
   if (method === 'GET' && r.status === 404) return null;
+  if (options.headers && [409, 412].includes(r.status)) return false;
   if (!r.ok) throw new Error(`Object Storage ${method} ${key}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  if (options.readVersion) return { post: await r.json(), etag: r.headers.get('etag') };
   return method === 'GET' ? r.text() : true;
+}
+
+const RAFFLE_POST_KEY = 'data/raffle-channel-post.json';
+const readRafflePost = (token) => s3('GET', RAFFLE_POST_KEY, token, null, null, { readVersion: true });
+const writeRafflePost = (token, current, next) => s3('PUT', RAFFLE_POST_KEY, token, JSON.stringify(next), null, {
+  headers: current ? { 'If-Match': current.etag } : { 'If-None-Match': '*' },
+});
+const rafflePostExpired = (post) => post.status === 'sending' && Date.now() - post.startedAt > 180000;
+function rafflePostStatus(post) {
+  if (!post) return null;
+  const { id, channel, status, url, error } = post;
+  if (rafflePostExpired(post)) return { id, channel, status: 'unknown', error: 'Доставка не подтверждена. Проверьте канал перед повторной публикацией.' };
+  return { id, channel, status, url, error };
+}
+
+async function claimRafflePost(token) {
+  const current = await readRafflePost(token);
+  if (current?.post.status !== 'pending') return null;
+  const next = { ...current.post, status: 'sending', startedAt: Date.now() };
+  return await writeRafflePost(token, current, next) ? next : null;
+}
+
+async function finishRafflePost(token, id, result) {
+  const current = await readRafflePost(token);
+  if (current?.post.id !== id || current.post.status !== 'sending') return;
+  if (!['published', 'failed', 'unknown'].includes(result.status)) throw new core.SantaError(400, 'Неизвестный статус публикации');
+  const next = { id, channel: current.post.channel, status: result.status };
+  if (result.status === 'published') {
+    if (!/^https:\/\/t\.me\/(?:[a-z\d_]+|c\/\d+)\/\d+$/i.test(result.url || '')) throw new core.SantaError(400, 'Некорректная ссылка на публикацию');
+    next.url = result.url;
+  } else {
+    next.error = String(result.error || 'Ошибка Telegram').slice(0, 400);
+  }
+  await writeRafflePost(token, current, next);
 }
 
 // Секреты (ключ подписи сессий и пароль админки, если не задан) живут в бакете и
@@ -474,6 +511,15 @@ module.exports.handler = async function handler(event, context) {
       return reply(200, { ok: true });
     }
 
+    if (path === '/api/tg/raffle-post' && method === 'POST') {
+      if (!bot || !TG_RELAY_SECRET || header(event, 'x-relay-secret') !== TG_RELAY_SECRET) return reply(403, { error: 'forbidden' });
+      if (body.id) {
+        await finishRafflePost(token, body.id, body);
+        return reply(200, { ok: true });
+      }
+      return reply(200, { post: await claimRafflePost(token) });
+    }
+
     if (path === '/api/tg/relay' || path === '/api/tg/outbox') {
       if (!bot || !TG_RELAY_SECRET || header(event, 'x-relay-secret') !== TG_RELAY_SECRET) return reply(403, { error: 'forbidden' });
       const db = await loadDb(token);
@@ -493,6 +539,25 @@ module.exports.handler = async function handler(event, context) {
 
     const t = auth.readToken(header(event, 'authorization').replace(/^Bearer\s+/i, ''));
     const ctx = makeCtx(auth, t);
+
+    if (path === '/api/admin/raffle/channel-post') {
+      if (!ctx.isAdmin) throw new core.SantaError(401, 'Нужен вход в админку');
+      const current = await readRafflePost(token);
+      if (method === 'GET') return reply(200, { post: rafflePostStatus(current?.post) });
+      if (method !== 'POST') return reply(405, { error: 'Метод не поддерживается' });
+      if (!bot) throw new core.SantaError(503, 'Telegram-бот не настроен');
+      if (['pending', 'sending'].includes(rafflePostStatus(current?.post)?.status)) {
+        throw new core.SantaError(409, 'Дождитесь статуса предыдущей публикации');
+      }
+      const post = { ...rafflePostInput(core, body, TG_USERNAME), id: crypto.randomUUID(), status: 'pending' };
+      if (!await writeRafflePost(token, current, post)) throw new core.SantaError(409, 'Дождитесь статуса предыдущей публикации');
+      if (!TG_RELAY_SECRET) {
+        const claimed = await claimRafflePost(token);
+        if (claimed) await finishRafflePost(token, claimed.id, await publishRafflePost(fetch, TG_TOKEN, claimed));
+        return reply(200, { post: rafflePostStatus((await readRafflePost(token))?.post) });
+      }
+      return reply(202, { post: rafflePostStatus(post) });
+    }
 
     // Ссылка «Подписаться на уведомления» для личного кабинета
     if (path === '/api/tg/link') {

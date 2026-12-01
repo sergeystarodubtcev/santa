@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&family=Unbounded:wght@500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=20261130a">
+  <link rel="stylesheet" href="css/style.css?v=20261201a">
 </head>
 <body>
   <header class="topbar">
@@ -52,6 +52,24 @@
             <h2>Объявление о розыгрыше</h2>
             <p class="muted" data-raffle-announcement></p>
             <button type="button" class="btn btn-ghost" data-raffle-announce hidden>Объявить розыгрыш</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-raffle-channel-toggle aria-expanded="false" aria-controls="raffle-channel-form">Опубликовать в канале</button>
+            <form class="form raffle-channel-form" id="raffle-channel-form" hidden>
+              <label>Telegram-канал <input name="channel" placeholder="@название или ID канала" required></label>
+              <p class="muted">Добавьте бота в администраторы канала и разрешите ему публиковать сообщения.</p>
+              <label>Текст объявления <textarea name="text" rows="5" maxlength="4096" required>🎁 Розыгрыш Тайного Санты Кофеманьяков
+
+Отметьте отправку подарка до конца 9 декабря по Москве. За каждую волну с отмеченной отправкой бот выдаст номерок. Итоги подведём 10 декабря.</textarea></label>
+              <label>Картинка <input name="image" type="file" accept="image/jpeg,image/png,image/webp"></label>
+              <img data-raffle-channel-preview alt="Картинка объявления" hidden>
+              <button type="button" class="btn btn-ghost btn-sm" data-raffle-channel-remove-image hidden>Убрать картинку</button>
+              <div class="form" data-raffle-channel-buttons></div>
+              <div class="actions">
+                <button type="button" class="btn btn-ghost btn-sm" data-raffle-channel-add>Добавить кнопку</button>
+                <button type="submit" class="btn btn-primary btn-sm">Опубликовать</button>
+              </div>
+              <p data-raffle-channel-status role="status"></p>
+              <p class="form-err" data-raffle-channel-error role="alert"></p>
+            </form>
           </section>
           <div class="raffle-metrics" data-raffle-stats aria-live="polite"></div>
           <div class="raffle-columns">
@@ -340,6 +358,6 @@
   <script src="js/core.js?v=20261130a"></script>
   <script src="js/api.js?v=20261130a"></script>
   <script src="js/fx.js?v=20261116f"></script>
-  <script src="js/admin.js?v=20261130b"></script>
+  <script src="js/admin.js?v=20261201a"></script>
 </body>
 </html>

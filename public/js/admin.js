@@ -81,6 +81,157 @@
   }
 
   const raffle = $('[data-raffle]');
+  const channelForm = $('#raffle-channel-form');
+  const channelToggle = $('[data-raffle-channel-toggle]');
+  const channelButtons = $('[data-raffle-channel-buttons]');
+  const channelAdd = $('[data-raffle-channel-add]');
+  const channelPreview = $('[data-raffle-channel-preview]');
+  const channelRemoveImage = $('[data-raffle-channel-remove-image]');
+  const channelError = $('[data-raffle-channel-error]');
+  const channelStatus = $('[data-raffle-channel-status]');
+  const channelSubmit = $('button[type="submit"]', channelForm);
+  const channelPath = '/api/admin/raffle/channel-post';
+  let channelImage = '';
+  let channelImageTask = null;
+  let channelPublishing = false;
+  let channelPending = false;
+  let channelTimer;
+
+  function addChannelButton(kind, label = '') {
+    const row = document.createElement('fieldset');
+    row.className = 'form raffle-channel-button';
+    row.innerHTML = `<label>Подпись кнопки <input name="buttonLabel" maxlength="64" required></label>
+      <label>Действие <select name="buttonKind"><option value="link">Открыть ссылку</option><option value="start">Запустить розыгрыш в боте</option></select></label>
+      <label data-channel-link>Ссылка <input name="buttonUrl" type="url" placeholder="https://"></label>
+      <div class="actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-channel-up>Поднять</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-channel-remove>Убрать кнопку</button>
+      </div>`;
+    const type = $('[name="buttonKind"]', row);
+    const link = $('[name="buttonUrl"]', row);
+    $('[name="buttonLabel"]', row).value = label;
+    type.value = kind;
+    const update = () => {
+      link.required = type.value === 'link';
+      link.disabled = !link.required;
+      $('[data-channel-link]', row).hidden = !link.required;
+    };
+    type.addEventListener('change', update);
+    $('[data-channel-up]', row).addEventListener('click', () => {
+      if (row.previousElementSibling) channelButtons.insertBefore(row, row.previousElementSibling);
+    });
+    $('[data-channel-remove]', row).addEventListener('click', () => {
+      row.remove();
+      channelAdd.disabled = false;
+      channelAdd.focus();
+    });
+    channelButtons.append(row);
+    channelAdd.disabled = channelButtons.children.length >= 10;
+    update();
+    return $('[name="buttonLabel"]', row);
+  }
+  addChannelButton('start', '🎁 Участвовать в розыгрыше');
+  channelAdd.addEventListener('click', () => addChannelButton('link').focus());
+
+  function updateChannelSubmit() {
+    channelSubmit.disabled = channelPending || channelPublishing || !!channelImageTask;
+  }
+
+  function setChannelImage(image) {
+    channelImage = image;
+    if (image) channelPreview.src = image;
+    else channelPreview.removeAttribute('src');
+    channelPreview.hidden = channelRemoveImage.hidden = !image;
+    const text = channelForm.elements.text;
+    text.maxLength = image ? 1024 : 4096;
+  }
+  channelForm.elements.image.addEventListener('change', async (event) => {
+    const input = event.target;
+    const file = input.files[0];
+    if (!file) return;
+    channelError.textContent = '';
+    const task = FX.compressImage(file);
+    channelImageTask = task;
+    updateChannelSubmit();
+    try {
+      const image = await task;
+      if (channelImageTask === task) setChannelImage(image);
+    } catch (e) {
+      if (channelImageTask === task) channelError.textContent = e.message;
+    } finally {
+      if (channelImageTask === task) {
+        channelImageTask = null;
+        input.value = '';
+        updateChannelSubmit();
+      }
+    }
+  });
+  channelRemoveImage.addEventListener('click', () => setChannelImage(''));
+
+  function renderChannelStatus(post) {
+    clearTimeout(channelTimer);
+    channelPending = post?.status === 'pending' || post?.status === 'sending';
+    updateChannelSubmit();
+    if (post && !channelForm.elements.channel.value) channelForm.elements.channel.value = post.channel;
+    channelStatus.textContent = ({ pending: 'Ждём, пока бот заберёт публикацию.', sending: 'Бот отправляет объявление в канал.',
+      failed: 'Публикация не удалась. ', unknown: '', published: 'Объявление опубликовано. ' })[post?.status] || '';
+    if (post?.error) channelStatus.append(document.createTextNode(post.error));
+    if (post?.status === 'published' && post.url) {
+      const link = document.createElement('a');
+      link.href = post.url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = 'Открыть публикацию';
+      channelStatus.append(link);
+    }
+    if (channelPending && !channelForm.hidden && !raffle.hidden) channelTimer = setTimeout(loadChannelStatus, 5000);
+  }
+  async function loadChannelStatus() {
+    try {
+      const { post } = await Api.get(channelPath, A);
+      renderChannelStatus(post);
+    } catch {
+      channelStatus.textContent = 'Статус публикации пока недоступен.';
+      if (channelPending && !channelForm.hidden && !raffle.hidden) channelTimer = setTimeout(loadChannelStatus, 8000);
+    }
+  }
+  channelToggle.addEventListener('click', () => {
+    channelForm.hidden = !channelForm.hidden;
+    channelToggle.setAttribute('aria-expanded', String(!channelForm.hidden));
+    clearTimeout(channelTimer);
+    if (!channelForm.hidden) {
+      channelForm.elements.channel.focus();
+      loadChannelStatus();
+    }
+  });
+  channelForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (channelSubmit.disabled) return;
+    const text = channelForm.elements.text.value;
+    channelError.textContent = '';
+    if (channelImage && text.length > 1024) {
+      channelError.textContent = 'Для объявления с картинкой сократите текст до 1024 символов.';
+      return;
+    }
+    const buttons = Array.from(channelButtons.children, (row) => ({
+      label: $('[name="buttonLabel"]', row).value,
+      kind: $('[name="buttonKind"]', row).value,
+      url: $('[name="buttonUrl"]', row).value,
+    }));
+    channelPublishing = true;
+    updateChannelSubmit();
+    try {
+      const { post } = await Api.post(channelPath, { channel: channelForm.elements.channel.value, text, image: channelImage, buttons }, A);
+      renderChannelStatus(post);
+    } catch (e) {
+      channelError.textContent = e.message;
+      await loadChannelStatus();
+    } finally {
+      channelPublishing = false;
+      updateChannelSubmit();
+    }
+  });
+
   function renderRaffle(r) {
     const status = $('[data-raffle-status]');
     status.className = 'status ' + (r.draw ? 'received' : 'assigned');
@@ -121,6 +272,7 @@
 
   async function loadRaffle() {
     $('[data-raffle-error]').textContent = '';
+    if (!channelForm.hidden) loadChannelStatus();
     try { renderRaffle(await Api.get('/api/admin/raffle', A)); }
     catch (e) { $('[data-raffle-error]').textContent = e.message; }
   }

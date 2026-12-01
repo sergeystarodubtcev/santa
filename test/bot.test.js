@@ -232,13 +232,13 @@ test('«Кому я дарю» в боте: сначала пожелания, �
   const n0 = db.notifications.length;
   const a = bot.handleUpdate(db, ctx, { update_id: 2, callback_query: { id: 'c2', data: 'ask:1', from: { id: 901 }, message: { chat: { id: 901, type: 'private' } } } });
   assert.match(texts(a), /Постараюсь ответить/);
-  assert.ok(a.out.every((o) => o.chat_id !== 990));
+  assert.ok(a.out.some((o) => o.chat_id === 990 && /Постараюсь ответить/.test(o.text)));
   assert.equal(db.notifications.length, n0);
   const request = msg(db, 901, 'Пришли данные получателя');
-  assert.deepEqual(request.out.map((o) => o.chat_id), [901, 990]);
-  assert.match(request.out[0].text, /ПВЗ Ozon, Казань 1/);
-  assert.match(request.out[1].text, /Ответ бота: проверил данные для отправки/);
-  assert.doesNotMatch(request.out[1].text, /Казань 1/);
+  const [answer] = request.out;
+  assert.match(answer.text, /ПВЗ Ozon, Казань 1/);
+  assert.ok(request.out.some((o) => o.chat_id === 990 && o.text.includes('Пришли данные получателя')));
+  assert.ok(request.out.some((o) => o.chat_id === 990 && o.text === answer.text));
   // сайт: тот же вопрос с текстом
   core.handle(db, Object.assign({}, ctx, { userId: db.users[0].id }), 'POST', '/api/ask-organizer', { round: 1, text: 'нет города' });
   assert.match(db.notifications.pop().text, /Вопрос: нет города/);
@@ -261,9 +261,18 @@ test('поддержка просит подтвердить отправку и
   const button = (response, prefix) => response.out.flatMap((o) => o.reply_markup?.inline_keyboard?.flat() || [])
     .find((b) => b.callback_data?.startsWith(prefix)).callback_data;
 
-  assert.deepEqual(msg(db, 901, '/start help').out.map((o) => o.chat_id), [901]);
+  msg(db, 901, '/start help');
+  const incomingQuestion = 'А что с моим заказом? Отправил ли его человек или нет?';
+  const incoming = msg(db, 901, incomingQuestion);
+  const exactAnswer = incoming.out.find((o) => o.chat_id === 901).text;
+  assert.match(exactAnswer, /15 декабря/);
+  assert.equal(button(incoming, 'msg:s:'), 'msg:s:1');
+  assert.ok(incoming.out.some((o) => o.chat_id === 990 && o.text === exactAnswer));
+  assert.ok(incoming.out.some((o) => o.chat_id === 990 && o.text.endsWith(incomingQuestion)));
+  assert.match(press(db, 901, 'msg:s:1').out.find((o) => o.chat_id === 901).text, /Следующее сообщение отправится анонимно/);
+  msg(db, 901, '/help');
   const confirmation = msg(db, 901, 'Не получилось отметить отправку, посылку уже отправил');
-  assert.deepEqual(confirmation.out.map((o) => o.chat_id), [901]);
+  assert.ok(confirmation.out.some((o) => o.chat_id === 990 && o.text === confirmation.out[0].text));
   const ownPair = db.pairs.find((p) => p.santaId === db.users[0].id);
   assert.equal(ownPair.status, 'assigned');
   const confirm = button(confirmation, 'help:sent:');
