@@ -18,7 +18,7 @@ const bot = createBot({ core, secret: 's3cret', siteUrl: 'https://santa.example'
 let upd = 0;
 const msg = (db, chatId, text, from = {}) => bot.handleUpdate(db, ctx, { update_id: ++upd, message: { chat: { id: chatId, type: 'private' }, from: Object.assign({ id: chatId }, from), text } });
 const contact = (db, chatId, phone) => bot.handleUpdate(db, ctx, { update_id: ++upd, message: { chat: { id: chatId, type: 'private' }, from: { id: chatId }, contact: { phone_number: phone } } });
-const press = (db, chatId, data, from = {}) => bot.handleUpdate(db, ctx, { update_id: ++upd, callback_query: { id: 'cb' + upd, data, from: Object.assign({ id: chatId }, from), message: { chat: { id: chatId, type: 'private' } } } });
+const press = (db, chatId, data, from = {}, message = {}) => bot.handleUpdate(db, ctx, { update_id: ++upd, callback_query: { id: 'cb' + upd, data, from: Object.assign({ id: chatId }, from), message: { ...message, chat: { id: chatId, type: 'private' } } } });
 const texts = (r) => r.out.filter((o) => o.text).map((o) => o.text).join('\n---\n');
 const site = (db, method, path, body, as) => core.handle(db, Object.assign({}, ctx, as), method, path, body).data;
 
@@ -240,7 +240,7 @@ test('«Кому я дарю» в боте: сначала пожелания, �
   assert.equal(request.out.filter((o) => o.chat_id === 990).length, 1);
   assert.ok(report.text.includes('Пришли данные получателя') && report.text.includes(answer.text));
   assert.doesNotMatch(report.text, /Кнопки под ответом/);
-  assert.deepEqual(answer.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['whom']);
+  assert.deepEqual(answer.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['whom', 'support:more']);
   assert.equal(answer.reply_markup.keyboard, undefined);
   // сайт: тот же вопрос с текстом
   core.handle(db, Object.assign({}, ctx, { userId: db.users[0].id }), 'POST', '/api/ask-organizer', { round: 1, text: 'нет города' });
@@ -274,7 +274,7 @@ test('поддержка просит подтвердить отправку и
   const reports = incoming.out.filter((o) => o.chat_id === 990);
   assert.equal(reports.length, 1);
   assert.ok(reports[0].text.includes(exactAnswer) && reports[0].text.includes(incomingQuestion));
-  assert.equal(incoming.out[0].reply_markup.inline_keyboard.flat().length, 1);
+  assert.deepEqual(incoming.out[0].reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['msg:s:1', 'support:more']);
   const problem = msg(db, 901, 'Санта');
   assert.equal(button(problem, 'whom'), 'whom');
   assert.match(problem.out.find((o) => o.chat_id === 990).text, /Нужен ответ организатора/);
@@ -285,7 +285,7 @@ test('поддержка просит подтвердить отправку и
   const ownPair = db.pairs.find((p) => p.santaId === db.users[0].id);
   assert.equal(ownPair.status, 'assigned');
   const confirm = button(confirmation, 'help:sent:');
-  assert.match(texts(press(db, 901, confirm)), /отправка подтверждена/);
+  assert.match(texts(press(db, 901, confirm)), /Отправка в волне 1 подтверждена/);
   assert.equal(ownPair.status, 'sent');
   const n = db.notifications.length;
   assert.match(texts(press(db, 901, confirm)), /вопрос уже закрыт/);
@@ -293,7 +293,8 @@ test('поддержка просит подтвердить отправку и
 
   msg(db, 902, '/help');
   const second = msg(db, 902, 'Подтвердите отправку подарка');
-  const escalation = press(db, 902, button(second, 'help:human:'));
+  assert.deepEqual(press(db, 902, button(second, 'support:more')).out.map((item) => item.method), ['answerCallbackQuery']);
+  const escalation = msg(db, 902, 'Не получается подтвердить, посылку точно отправил');
   assert.match(escalation.out.find((o) => o.chat_id === 902).text, /Передал твой вопрос/);
   assert.match(escalation.out.find((o) => o.chat_id === 990).text, /Нужен ответ организатора/);
   const approve = button(escalation, 'ha:sent:');
@@ -311,23 +312,59 @@ test('поддержка просит подтвердить отправку и
   assert.match(texts(unknown), /Передал твой вопрос/);
   const adminInbox = msg(db, 990, '✍️ Обращения');
   assert.match(adminInbox.out[0].reply_markup.inline_keyboard[0][0].text, /🆘 @help_santa2/);
-  assert.match(texts(press(db, 990, button(adminInbox, 'ha:reply:'))), /Напиши ответ/);
+  const panel = { message_id: 501 };
+  const pressAdmin = (data) => press(db, 990, data, {}, panel);
+  const prompt = pressAdmin(button(adminInbox, 'ha:reply:'));
+  assert.match(texts(prompt), /Напиши ответ @help_santa2/);
+  assert.deepEqual(prompt.out.map((o) => o.method), ['answerCallbackQuery', 'editMessageText']);
+  assert.equal(prompt.out[1].message_id, 501);
   const preview = msg(db, 990, 'Я уточню у службы доставки.');
-  assert.ok(preview.out.every((o) => o.chat_id !== 902));
+  assert.deepEqual(preview.out.map((o) => [o.chat_id, o.method, o.message_id]), [[990, 'editMessageText', 501]]);
   const pickAction = preview.out[0].reply_markup.inline_keyboard.flat().find((b) => b.text.includes('Добавить кнопки')).callback_data;
-  const choices = press(db, 990, pickAction);
+  const choices = pressAdmin(pickAction);
+  assert.equal(choices.out[1].message_id, 501);
   const option = (kind) => choices.out.at(-1).reply_markup.inline_keyboard.flat().find((b) => b.callback_data.endsWith(':toggle:' + kind)).callback_data;
-  press(db, 990, option('chatSanta'));
-  press(db, 990, option('chatRecipient'));
-  const configured = press(db, 990, option('qr'));
+  pressAdmin(option('chatSanta'));
+  pressAdmin(option('chatRecipient'));
+  const configured = pressAdmin(option('qr'));
   const send = configured.out.at(-1).reply_markup.inline_keyboard.flat().find((b) => b.callback_data.endsWith(':send')).callback_data;
   assert.ok(press(db, 901, send).out.every((o) => o.chat_id !== 902));
-  const organizerReply = press(db, 990, send).out.find((o) => o.chat_id === 902);
+  const submitted = pressAdmin(send);
+  const organizerReply = submitted.out.find((o) => o.chat_id === 902);
   assert.match(organizerReply.text, /уточню у службы доставки/);
   assert.deepEqual(organizerReply.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['chat:s', 'chat:r', 'pick:choose']);
   const qrFlow = press(db, 902, 'pick:choose');
   assert.ok(qrFlow.out.some((o) => o.reply_markup?.inline_keyboard.flat().some((b) => b.callback_data === 'pick:1')));
-  assert.ok(press(db, 990, send).out.every((o) => o.chat_id !== 902));
+  const confirmations = submitted.out.filter((o) => o.chat_id === 990);
+  assert.equal(confirmations.length, 1);
+  assert.deepEqual([confirmations[0].method, confirmations[0].message_id, confirmations[0].text], ['editMessageText', 501, '✅ Ответ отправлен.']);
+  const back = pressAdmin(button(submitted, 'adm:inbox'));
+  assert.equal(back.out[1].method, 'editMessageText');
+  assert.equal(back.out[1].message_id, 501);
+  const close = pressAdmin(button(back, 'adm:inboxclose'));
+  assert.deepEqual(close.out[1], { method: 'deleteMessage', chat_id: 990, message_id: 501 });
+  assert.deepEqual(pressAdmin(send).out.map((o) => o.method), ['answerCallbackQuery']);
+  const settings = pressAdmin('adm:alerts');
+  assert.equal(settings.out[1].method, 'editMessageText');
+  const home = pressAdmin(button(settings, 'adm:home'));
+  assert.equal(home.out[1].message_id, 501);
+  assert.match(home.out[1].text, /Админка Тайного Санты/);
+});
+
+test('поддержка подсказывает, как приложить QR, и показывает только подходящее действие и уточнение', () => {
+  const db = core.emptyDb();
+  db.tgAdmins = [990];
+  assert.deepEqual(press(db, 901, 'support').out.map((o) => o.method), ['answerCallbackQuery']);
+  const response = msg(db, 901, 'Как и куда отправить фотку?');
+  const answers = response.out.filter((o) => o.chat_id === 901);
+  assert.equal(answers.length, 1);
+  assert.match(answers[0].text, /Кому я дарю[\s\S]*Заказ приехал — передать код[\s\S]*фото QR-кода[\s\S]*Остались вопросы/);
+  assert.deepEqual(answers[0].reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['whom', 'support:more']);
+  assert.equal(response.out.filter((o) => o.chat_id === 990).length, 1);
+  const anonymousPhoto = msg(db, 901, 'Как отправить фото в анонимный чат?').out[0];
+  assert.deepEqual(anonymousPhoto.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['chat', 'support:more']);
+  const raffle = msg(db, 901, 'Когда розыгрыш?').out[0];
+  assert.deepEqual(raffle.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['raffle:menu', 'support:more']);
 });
 
 test('поддержка открывается без сообщений, а длинное обращение листается в одном уведомлении', () => {
