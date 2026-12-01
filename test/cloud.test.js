@@ -2,16 +2,25 @@
 // Проверяем облачную функцию с имитацией Yandex Object Storage.
 const test = require('node:test');
 const assert = require('node:assert');
+const { createHash } = require('node:crypto');
 
 const store = new Map();
+const etag = (body) => '"' + createHash('sha256').update(body).digest('hex') + '"';
 global.fetch = async (url, opts = {}) => {
   const u = new URL(url);
   assert.equal(u.host, 'storage.yandexcloud.net');
   assert.equal(opts.headers['X-YaCloud-SubjectToken'], 'iam-token');
   const key = u.pathname;
-  if (opts.method === 'PUT') { store.set(key, opts.body); return { ok: true, status: 200, text: async () => '' }; }
+  if (opts.method === 'PUT') {
+    if ((opts.headers['If-None-Match'] && store.has(key))
+      || (opts.headers['If-Match'] && (!store.has(key) || opts.headers['If-Match'] !== etag(store.get(key))))) {
+      return { ok: false, status: 412 };
+    }
+    store.set(key, opts.body); return { ok: true, status: 200, text: async () => '' };
+  }
   if (!store.has(key)) return { ok: false, status: 404, text: async () => 'NoSuchKey' };
-  return { ok: true, status: 200, text: async () => store.get(key) };
+  const body = store.get(key);
+  return { ok: true, status: 200, text: async () => body, json: async () => JSON.parse(body), headers: new Headers({ etag: etag(body) }) };
 };
 process.env.BUCKET = 'santa-test';
 process.env.ADMIN_PASSWORD = 'adminpw';
@@ -117,6 +126,26 @@ test('режим ретранслятора: апдейты через /api/tg/r
   assert.match(r.data.out.find((o) => o.chat_id === 88).text, /Привет, <b>Юзер2<\/b>/);
   // действие на сайте → уведомление в очередь, а не в сеть
   const admin = (await post('/api/admin/login', { password: 'adminpw' })).data.token;
+  const editor = '/api/admin/raffle/channel-post';
+  const worker = '/api/tg/raffle-post';
+  const auth = { Authorization: 'Bearer ' + admin };
+  const relay = { 'X-Relay-Secret': 'relay-secret' };
+  const draft = { channel: 'https://t.me/coffeemaniacs_channel', text: 'Текст <с картинки>',
+    image: 'data:image/png;base64,iVBORw==', buttons: [{ kind: 'start', label: 'Участвовать' }] };
+  assert.equal((await post(editor, draft)).status, 401);
+  assert.equal((await post(editor, { ...draft, buttons: [{ kind: 'link', label: 'Ссылка', url: 'javascript:alert(1)' }] }, auth)).status, 400);
+  const submissions = await Promise.all([post(editor, draft, auth), post(editor, draft, auth)]);
+  assert.deepEqual(submissions.map((r) => r.status).sort(), [202, 409]);
+  assert.equal((await post(worker, {}, { 'X-Relay-Secret': 'nope' })).status, 403);
+  const claims = await Promise.all([post(worker, {}, relay), post(worker, {}, relay)]);
+  const [claimed] = claims.map((r) => r.data.post).filter(Boolean);
+  assert.equal(claims.filter((r) => r.data.post).length, 1);
+  assert.equal(claimed.image.type, 'image/png');
+  assert.deepEqual(claimed.buttons, [{ text: 'Участвовать', url: 'https://t.me/kofesanta_bot?start=raffle' }]);
+  const url = 'https://t.me/coffeemaniacs_channel/7';
+  assert.equal((await post(worker, { id: claimed.id, status: 'published', url }, relay)).status, 200);
+  const status = await h({ httpMethod: 'GET', url: editor, headers: auth }, ctx);
+  assert.deepEqual(JSON.parse(status.body).post, { id: claimed.id, channel: '@coffeemaniacs_channel', status: 'published', url });
   await post('/api/admin/broadcast', { text: 'Жеребьёвка завтра!', onlyParticipants: true }, { Authorization: 'Bearer ' + admin });
   let q = await post('/api/tg/outbox', {}, { 'X-Relay-Secret': 'relay-secret' });
   assert.ok(q.data.out.some((o) => o.chat_id === 88 && /Жеребьёвка завтра/.test(o.text)));
