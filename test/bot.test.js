@@ -231,14 +231,17 @@ test('«Кому я дарю» в боте: сначала пожелания, �
   assert.ok(kb.includes('ask:1'));
   const n0 = db.notifications.length;
   const a = bot.handleUpdate(db, ctx, { update_id: 2, callback_query: { id: 'c2', data: 'ask:1', from: { id: 901 }, message: { chat: { id: 901, type: 'private' } } } });
-  assert.match(texts(a), /Постараюсь ответить/);
-  assert.ok(a.out.some((o) => o.chat_id === 990 && /Постараюсь ответить/.test(o.text)));
+  assert.deepEqual(a.out.map((o) => o.method), ['answerCallbackQuery']);
   assert.equal(db.notifications.length, n0);
   const request = msg(db, 901, 'Пришли данные получателя');
   const [answer] = request.out;
   assert.match(answer.text, /ПВЗ Ozon, Казань 1/);
-  assert.ok(request.out.some((o) => o.chat_id === 990 && o.text.includes('Пришли данные получателя')));
-  assert.ok(request.out.some((o) => o.chat_id === 990 && o.text === answer.text));
+  const [report] = request.out.filter((o) => o.chat_id === 990);
+  assert.equal(request.out.filter((o) => o.chat_id === 990).length, 1);
+  assert.ok(report.text.includes('Пришли данные получателя') && report.text.includes(answer.text));
+  assert.doesNotMatch(report.text, /Кнопки под ответом/);
+  assert.deepEqual(answer.reply_markup.inline_keyboard.flat().map((b) => b.callback_data), ['whom']);
+  assert.equal(answer.reply_markup.keyboard, undefined);
   // сайт: тот же вопрос с текстом
   core.handle(db, Object.assign({}, ctx, { userId: db.users[0].id }), 'POST', '/api/ask-organizer', { round: 1, text: 'нет города' });
   assert.match(db.notifications.pop().text, /Вопрос: нет города/);
@@ -268,16 +271,17 @@ test('поддержка просит подтвердить отправку и
   assert.match(exactAnswer, /Санта ещё не отметил отправку/);
   assert.match(exactAnswer, /15 декабря/);
   assert.equal(button(incoming, 'msg:s:'), 'msg:s:1');
-  assert.ok(incoming.out.some((o) => o.chat_id === 990 && o.text === exactAnswer));
-  assert.ok(incoming.out.some((o) => o.chat_id === 990 && o.text.endsWith(incomingQuestion)));
-  const problem = press(db, 901, button(incoming, 'help:santa:'));
+  const reports = incoming.out.filter((o) => o.chat_id === 990);
+  assert.equal(reports.length, 1);
+  assert.ok(reports[0].text.includes(exactAnswer) && reports[0].text.includes(incomingQuestion));
+  assert.equal(incoming.out[0].reply_markup.inline_keyboard.flat().length, 1);
+  const problem = msg(db, 901, 'Санта');
   assert.equal(button(problem, 'whom'), 'whom');
   assert.match(problem.out.find((o) => o.chat_id === 990).text, /Нужен ответ организатора/);
-  assert.equal(button(msg(db, 901, 'Санта'), 'whom'), 'whom');
   assert.match(press(db, 901, 'msg:s:1').out.find((o) => o.chat_id === 901).text, /Следующее сообщение отправится анонимно/);
   msg(db, 901, '/help');
   const confirmation = msg(db, 901, 'Не получилось отметить отправку, посылку уже отправил');
-  assert.ok(confirmation.out.some((o) => o.chat_id === 990 && o.text === confirmation.out[0].text));
+  assert.ok(confirmation.out.some((o) => o.chat_id === 990 && o.text.includes(confirmation.out[0].text)));
   const ownPair = db.pairs.find((p) => p.santaId === db.users[0].id);
   assert.equal(ownPair.status, 'assigned');
   const confirm = button(confirmation, 'help:sent:');
@@ -305,7 +309,9 @@ test('поддержка просит подтвердить отправку и
 
   const unknown = msg(db, 902, 'Нужна помощь с таможенной декларацией');
   assert.match(texts(unknown), /Передал твой вопрос/);
-  assert.match(texts(press(db, 990, button(unknown, 'ha:reply:'))), /Напиши ответ/);
+  const adminInbox = msg(db, 990, '✍️ Обращения');
+  assert.match(adminInbox.out[0].reply_markup.inline_keyboard[0][0].text, /🆘 @help_santa2/);
+  assert.match(texts(press(db, 990, button(adminInbox, 'ha:reply:'))), /Напиши ответ/);
   const preview = msg(db, 990, 'Я уточню у службы доставки.');
   assert.ok(preview.out.every((o) => o.chat_id !== 902));
   const pickAction = preview.out[0].reply_markup.inline_keyboard.flat().find((b) => b.text.includes('Добавить кнопки')).callback_data;
@@ -322,4 +328,26 @@ test('поддержка просит подтвердить отправку и
   const qrFlow = press(db, 902, 'pick:choose');
   assert.ok(qrFlow.out.some((o) => o.reply_markup?.inline_keyboard.flat().some((b) => b.callback_data === 'pick:1')));
   assert.ok(press(db, 990, send).out.every((o) => o.chat_id !== 902));
+});
+
+test('поддержка открывается без сообщений, а длинное обращение листается в одном уведомлении', () => {
+  const db = core.emptyDb();
+  const adminKb = msg(db, 990, '/admin adminpw').out[0].reply_markup.keyboard.flat();
+  assert.ok(adminKb.some((b) => b.text === '✍️ Обращения'));
+  const from = { username: 'test_user' };
+  assert.deepEqual(press(db, 901, 'support', from).out.map((o) => o.method), ['answerCallbackQuery']);
+  assert.equal(db.tgHelpRecent, undefined);
+  assert.ok(msg(db, 901, 'Позови организатора', from).out.every((o) => o.chat_id === 901));
+  const submitted = msg(db, 901, 'Начало ' + 'ы'.repeat(4000) + ' конец', from).out;
+  const reports = submitted.filter((o) => o.chat_id === 990);
+  assert.equal(reports.length, 1);
+  assert.match(reports[0].text, /Начало|Часть 1/);
+  const data = reports[0].reply_markup.inline_keyboard.flat().find((b) => b.callback_data.startsWith('hr:')).callback_data;
+  const callback = (chatId) => bot.handleUpdate(db, ctx, { update_id: ++upd, callback_query: {
+    id: 'page', data, from: { id: chatId }, message: { message_id: 555, chat: { id: chatId, type: 'private' } },
+  } });
+  assert.equal(callback(990).out[1].method, 'editMessageText');
+  assert.equal(callback(990).out[1].message_id, 555);
+  assert.equal(callback(901).out.length, 1);
+  assert.match(db.tgHelpReportPages[0].pages.at(-1), /конец[\s\S]*Передал твой вопрос/);
 });

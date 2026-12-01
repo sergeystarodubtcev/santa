@@ -118,27 +118,29 @@ test('бот: журнал админам, «Помощь администрат
   const url = bot.linkUrl(ids[1], true);
   assert.match(url, /start=help-/);
   let r = msg(db, 501, '/start ' + url.split('start=')[1], { username: 'user_1' });
-  assert.match(r.out[0].text, /Постараюсь ответить/);
-  assert.ok(r.out.some((o) => o.chat_id === 999 && o.text === r.out[0].text));
+  assert.deepEqual(r.out, []);
   r = msg(db, 501, 'Я переезжаю, посылку не заберу', { username: 'user_1' });
   assert.match(r.out[0].text, /Передал твой вопрос/);
   assert.ok(r.out.some((o) => o.chat_id === 999 && /@user_1 · U1/.test(o.text)));
   assert.ok(r.out.some((o) => o.chat_id === 999 && /Я переезжаю, посылку не заберу/.test(o.text)));
-  // фото — пересылается
-  r = bot.handleUpdate(db, ctx, { update_id: ++upd, message: { message_id: 77, chat: { id: 501, type: 'private' }, from: { id: 501, username: 'user_1' }, photo: [{}] } });
-  assert.ok(r.out.some((o) => o.method === 'forwardMessage' && o.chat_id === 999 && o.message_id === 77));
+  // Фото и текст обращения организатор получает в одном сообщении.
+  r = bot.handleUpdate(db, ctx, { update_id: ++upd, message: { message_id: 77, chat: { id: 501, type: 'private' }, from: { id: 501, username: 'user_1' }, photo: [{ file_id: 'photo-77' }], caption: 'Вот фото' } });
+  const reports = r.out.filter((o) => o.chat_id === 999);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].method, 'sendPhoto');
+  assert.match(reports[0].caption, /Вот фото[\s\S]*Передал твой вопрос/);
   r = msg(db, 501, '✅ Готово');
   assert.match(r.out[0].text, /Организаторы ответят здесь/);
   // ответ админа
   r = msg(db, 999, '/reply @user_1 Поменяю адрес вручную, не переживай');
   assert.ok(r.out.some((o) => o.chat_id === 501 && /Ответ организатора[\s\S]*не переживай/.test(o.text)));
-  assert.ok(r.out.some((o) => o.chat_id === 999 && o.text === r.out.find((m) => m.chat_id === 501).text));
+  assert.equal(r.out.filter((o) => o.chat_id === 999).length, 1);
   // не-админ не может /reply
   r = msg(db, 501, '/reply @user_0 привет');
   assert.ok(!r.out.some((o) => o.chat_id !== 501));
   // кнопка помощи для незарегистрированного
   r = msg(db, 777, '🆘 Помощь администратора', { username: 'stranger' });
-  assert.ok(r.out.some((o) => o.chat_id === 999 && /Участник: @stranger/.test(o.text)));
+  assert.deepEqual(r.out, []);
   r = msg(db, 777, 'Не могу найти письмо от службы доставки', { username: 'stranger' });
   assert.ok(r.out.some((o) => o.chat_id === 999 && /Участник: @stranger/.test(o.text)));
 });
