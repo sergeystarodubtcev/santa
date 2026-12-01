@@ -481,6 +481,11 @@
   }
 
   function deleteUser(db, uid) {
+    const chatId = db.users.find((u) => u.id === uid)?.tgChatId;
+    if (chatId != null) {
+      if (db.tgHelpRecent) db.tgHelpRecent = db.tgHelpRecent.filter((entry) => entry.chatId !== chatId);
+      if (db.tgHelpReportPages) db.tgHelpReportPages = db.tgHelpReportPages.filter((report) => report.chatId !== chatId);
+    }
     db.users = db.users.filter((u) => u.id !== uid);
     delete db.participations[uid];
     if (db.serviceWaves) delete db.serviceWaves[uid];
@@ -2099,6 +2104,7 @@
         needAdmin();
         const copy = JSON.parse(JSON.stringify(db));
         copy.messages = (copy.messages || []).length; // переписка участников приватна — в бэкап не выгружаем
+        delete copy.tgHelpReportPages;
         if (copy.userAcc) { delete copy.userAcc.session; delete copy.userAcc.code; delete copy.userAcc.password; }
         return ok(copy);
       }
