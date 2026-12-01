@@ -377,7 +377,8 @@
     const list = messages || [];
     return `<div class="chat-box" data-chat="${to}:${round}">
       <div class="chat-head">💬 ${to === 'recipient' ? 'Переписка с получателем' : 'Переписка с вашим Сантой'} <small>анонимно — никто не видит, кто вы</small></div>
-      ${list.length ? `<div class="chat-list">${list.map((m) => `<div class="chat-msg ${m.from === mine ? 'mine' : ''}"><span>${esc(m.text)}</span><time>${FX.fmtDateTime(m.at)}</time></div>`).join('')}</div>`
+      ${list.length ? `<div class="chat-list">${list.map((m) => `<div class="chat-msg ${m.from === mine ? 'mine' : ''}">${m.photoId ? `<img class="chat-photo" data-photo-id="${esc(m.photoId)}" alt="Фото в переписке">`
+        : m.hasPhoto ? '<small class="muted">📷 Фото из Telegram загружается</small>' : ''}${m.text ? `<span>${esc(m.text)}</span>` : ''}<time>${FX.fmtDateTime(m.at)}</time></div>`).join('')}</div>`
         : `<p class="muted chat-empty">${to === 'recipient' ? 'Не хватает деталей? Спросите получателя, что он хочет, — он не узнает, кто вы.' : 'Можно написать своему Санте — например, поблагодарить или подсказать что-то о подарке.'}</p>`}
       <form class="chat-form" data-chat-form data-to="${to}" data-round="${round}">
         <textarea name="text" rows="1" maxlength="1000" placeholder="${to === 'recipient' ? 'Написать получателю…' : 'Написать Санте…'}"></textarea>

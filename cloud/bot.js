@@ -33,7 +33,8 @@ const BTN = {
 const MAIN_KB = { keyboard: [[{ text: BTN.whom }, { text: BTN.sent }], [{ text: BTN.form }, { text: BTN.got }], [{ text: BTN.chat }, { text: BTN.wave }], [{ text: BTN.help }], [{ text: BTN.raffle }]], resize_keyboard: true };
 const ADM = { menu: '⚙️ Админка', status: '📊 Статус', send: '📣 Рассылка', who: '🔎 Досье' };
 const ADMIN_KB = { keyboard: MAIN_KB.keyboard.concat([[{ text: ADM.menu }]]), resize_keyboard: true };
-const HELP_KB = { keyboard: [[{ text: BTN.done }]], resize_keyboard: true };
+const HELP_KB = { keyboard: [[{ text: '📦 Где мой заказ?' }, { text: BTN.whom }],
+  [{ text: '🆘 Позвать организатора' }, { text: BTN.done }]], resize_keyboard: true };
 const ib = (rows) => ({ inline_keyboard: rows.map((r) => r.map(([text, data]) => (/^https?:/.test(data) ? { text, url: data } : { text, callback_data: data }))) });
 const WHOM_BTN = ib([[['🎁 Узнать кому', 'whom']]]);
 const WHOM_WAVE_BTN = ib([[['🎁 Узнать кому', 'whom']], [['🌊 Следующие волны', 'wave']]]);
@@ -427,14 +428,19 @@ function createBot({ core, secret, siteUrl, username }) {
   // ---------- поддержка в Telegram ----------
   function helpKey(u, from) { return u ? u.tg : String(from.username || 'id' + from.id).toLowerCase(); }
 
+  function helpState(db, chatId, key, round) {
+    db.tgHelpChats = db.tgHelpChats || {};
+    db.tgHelpChats[key] = chatId;
+    return db.tgState[chatId] = { flow: 'help', round };
+  }
+
   function startHelp(db, out, chatId, from, round) {
     const u = userByChat(db, chatId);
-    db.tgState[chatId] = { flow: 'help', round };
-    db.tgHelpChats = db.tgHelpChats || {};
-    db.tgHelpChats[helpKey(u, from)] = chatId;
+    const key = helpKey(u, from);
+    helpState(db, chatId, key, round);
     const reply = { chat_id: chatId, text: 'Привет! Я бот Тайного Санты 🎅 Постараюсь ответить на твой вопрос. Напиши, что случилось. Организаторы видят этот диалог и могут подключиться.', reply_markup: HELP_KB };
     out.push(reply);
-    mirrorHelp(db, out, chatId, u, helpKey(u, from), [reply]);
+    mirrorHelp(db, out, chatId, u, key, [reply]);
   }
 
   function supportPair(db, user, round) {
@@ -480,15 +486,17 @@ function createBot({ core, secret, siteUrl, username }) {
     }
   }
 
-  function helpForward(db, out, chatId, st) {
+  function helpForward(db, out, chatId, st, rows = []) {
     if (!adminsFor(db, 'help').length) {
-      out.push({ chat_id: chatId, text: 'Пока не удалось передать вопрос организаторам. Попробуй обратиться к ним в чате проекта.' });
+      out.push({ chat_id: chatId, text: 'Пока не удалось передать вопрос организаторам. Попробуй обратиться к ним в чате проекта.',
+        ...(rows.length ? { reply_markup: ib(rows) } : {}) });
       return;
     }
     st.forwarded = true;
     delete st.awaitingOrganizer;
     delete st.request;
-    out.push({ chat_id: chatId, text: '📨 Передал твой вопрос организаторам. Они ответят здесь, в боте.' });
+    out.push({ chat_id: chatId, text: '📨 Передал твой вопрос организаторам. Они ответят здесь, в боте.',
+      ...(rows.length ? { reply_markup: ib(rows) } : {}) });
     return true;
   }
 
@@ -500,6 +508,42 @@ function createBot({ core, secret, siteUrl, username }) {
       || 'id' + reply.chat_id;
     mirrorHelp(db, out, reply.chat_id, user, key, [reply]);
   }
+
+  function santaProblem(db, out, chatId, user, st, request) {
+    const hasRecipient = user && !user.banned && db.pairs.some((p) => p.santaId === user.id && !p.failed
+      && core.waveOf(db, core.pairRound(p))?.confirmedAt);
+    const rows = hasRecipient ? [[['🎁 Открыть актуальные данные получателя', 'whom']]] : [];
+    return { forwarded: helpForward(db, out, chatId, st, rows), request };
+  }
+
+  function incomingSupport(user, from, gifts, request, answer) {
+    const name = user?.name || from.first_name;
+    const greeting = name ? `${esc(name)}, привет!` : 'Привет!';
+    if (!user || user.banned) return answer(greeting + '\n\nЧтобы посмотреть статус подарка, привяжи Telegram в личном кабинете.',
+      [[['🌐 Личный кабинет', siteUrl + '/cabinet.html']]]);
+    const statuses = gifts.map((gift) => {
+      const state = gift.failed ? 'нужна помощь организатора'
+        : gift.status === 'received' ? 'подарок получен'
+        : (gift.arrivedAt || gift.pickupCode || gift.pickupPhotos?.length || gift.pickupTgCount) ? 'подарок уже в пункте выдачи'
+        : gift.status === 'sent' ? 'Санта отметил отправку'
+        : gift.status === 'assigned' ? 'Санта ещё не отметил отправку' : 'статус пока неизвестен';
+      return `Волна ${gift.round} · ${state}${gift.track ? '\nТрек: <code>' + esc(gift.track) + '</code>' : ''}${gift.pickupCode ? '\nКод получения: <tg-spoiler>' + esc(gift.pickupCode) + '</tg-spoiler>' : ''}`;
+    });
+    const active = gifts.filter((gift) => !gift.failed);
+    const rows = active.length ? [[['💬 Написать своему Санте', active.length === 1 ? 'msg:s:' + active[0].round : 'chat:s']]] : [];
+    rows.push([['🎅 Проблема с моим Сантой', 'help:santa:' + request.token]]);
+    if (gifts.some((gift) => gift.pickupCode || gift.pickupPhotos?.length || gift.pickupTgCount)) {
+      rows.push([['📬 Код и QR для получения', siteUrl + '/cabinet.html#gift']]);
+    }
+    return answer(greeting + '\n\n' + (statuses.join('\n\n') || 'Пока не вижу входящего подарка для этой волны.')
+      + (active.some((gift) => gift.status === 'assigned') ? '\nОбщий срок отправки подарков — 15 декабря.' : '')
+      + (active.length ? '\n\nХочешь уточнить статус заказа? Анонимно напиши своему Санте по кнопке ниже.' : '')
+      + '\n\nЕсли возникла проблема с Сантой, напиши здесь «Санта» или нажми кнопку ниже. Организаторы видят обращения в поддержку и могут помочь.', rows);
+  }
+
+  const isSantaProblem = (text) => /^\s*санта[!?.\s]*$/i.test(text);
+  const isIncomingQuestion = (text) =>
+    /(?:где|статус|трек|код|когда).{0,35}(?:заказ|посыл|подар|получен|получить)|что с (?:моим )?заказом|мой заказ.{0,15}отправлен|отправил[аи]?\s+ли|(?:мне|санта)\s+(?:уже\s+)?отправил|(?:отправил[аи]?|отправлен\S*)\s+мне|трек|код получения/i.test(text);
 
   function helpMessage(db, ctx, out, chatId, msg, from, st, updateId) {
     const user = userByChat(db, chatId);
@@ -516,7 +560,13 @@ function createBot({ core, secret, siteUrl, username }) {
       out.push({ chat_id: chatId, text, reply_markup: ib([...rows, human]) });
     };
 
-    if (st.awaitingOrganizer || !msg.text || /(?:позови|передай|соедини|хочу\s+(?:поговорить|написать)).{0,30}организатор|не\s+помог|(?:неверн|неправильн|сменил|старый).{0,25}(?:адрес|телефон|пвз)|(?:адрес|телефон|пвз).{0,25}(?:неверн|неправильн|изменил|не работает)|отказаться|заменить получателя|сбросить пароль|забыл\S* пароль/.test(q)) {
+    if (isSantaProblem(q)) return santaProblem(db, out, chatId, user, st, request);
+    if (msg.text === '🆘 Позвать организатора') {
+      st.awaitingOrganizer = true;
+      out.push({ chat_id: chatId, text: 'Напиши, с чем нужна помощь. Я передам твоё сообщение организаторам.' });
+      return;
+    }
+    if (st.awaitingOrganizer || !msg.text || /(?:позов|передай|соедини|хочу\s+(?:поговорить|написать)).{0,30}организатор|не\s+помог|(?:неверн|неправильн|сменил|старый).{0,25}(?:адрес|телефон|пвз)|(?:адрес|телефон|пвз).{0,25}(?:неверн|неправильн|изменил|не работает)|отказаться|заменить получателя|сбросить пароль|забыл\S* пароль/.test(q)) {
       return forward();
     }
     if (/розыгрыш|номер(?:ок|к[аиоу])|билет.*розыгрыш/.test(q)) {
@@ -532,7 +582,7 @@ function createBot({ core, secret, siteUrl, username }) {
     const shipment = !/никогда|(?:еще\s+)?не\s+отправил|не\s+могу\s+отправить|как\s+отправить/.test(q)
       && !/(?:мне|санта)\s+(?:уже\s+)?отправил|(?:отправил[аи]?|отправлен\S*)\s+мне/.test(q)
       && /(?:подтверд|отмет|зафиксир)\S*.{0,30}(?:отправ|посыл|подар)|(?:отправ|посыл|подар)\S*.{0,35}(?:подтверд|отмет)|(?:уже\s+|я\s+)отправил|отправил[аи]?\s+(?:посылку|подарок)/.test(q);
-    const incoming = /(?:где|статус|трек|код|когда).{0,35}(?:заказ|посыл|подар|получен|получить)|что с (?:моим )?заказом|мой заказ.{0,15}отправлен|отправил[аи]?\s+ли|(?:мне|санта)\s+(?:уже\s+)?отправил|(?:отправил[аи]?|отправлен\S*)\s+мне|трек|код получения/.test(q);
+    const incoming = isIncomingQuestion(q);
     const recipient = /данные|адрес|пвз|телефон|кому\s+(?:дар|отправ)|получател|пожелан/.test(q);
     const schedule = /срок|дедлайн|до какого|до скольки|когда.*отправ|когда.*жереб/.test(q);
     const form = /анкет|модерац/.test(q);
@@ -540,9 +590,12 @@ function createBot({ core, secret, siteUrl, username }) {
     const ownPhone = /(?:мой|свой)\s+(?:номер\s+)?телефон|телефон.{0,20}(?:я указал|моего аккаунта)/.test(q);
     const conversation = /(?:как|где|хочу).{0,15}(?:напис|связ).{0,25}(?:санте|получател)|переписк/.test(q);
     if (!(shipment || incoming || recipient || schedule || form || conversation)) return forward();
+    if (incoming && !recipient && !conversation) {
+      const gifts = user && !user.banned ? call(db, ctx, 'GET', '/api/me', null, { userId: user.id }).incomings : [];
+      return incomingSupport(user, from, gifts.filter((gift) => !request.round || gift.round === request.round), request, answer);
+    }
     if (!user || user.banned) {
-      return answer((incoming ? 'Дедлайн отправки подарков — 15 декабря. Чтобы написать своему Санте, сначала привяжи Telegram в личном кабинете.'
-        : 'Для данных участника нужен привязанный аккаунт. Открой личный кабинет и подключи Telegram. Если не получится, позови организатора.'), [[['🌐 Личный кабинет', siteUrl + '/cabinet.html']]]);
+      return answer('Для данных участника нужен привязанный аккаунт. Открой личный кабинет и подключи Telegram. Если не получится, позови организатора.', [[['🌐 Личный кабинет', siteUrl + '/cabinet.html']]]);
     }
 
     if (ownPhone && !ownAddress) {
@@ -559,16 +612,6 @@ function createBot({ core, secret, siteUrl, username }) {
       const addresses = me.ownAnketas.filter((a) => inScope(a) && a.address).map((a) =>
         `${a.round ? 'Волна ' + a.round : 'Анкета'} · <tg-spoiler>${esc(a.address)}</tg-spoiler>`);
       return answer(addresses.join('\n') || 'Не нашёл адрес в твоей анкете для этой волны.');
-    }
-    if (incoming && !recipient) {
-      const incomingGifts = me.incomings.filter((a) => inScope(a) && !a.failed);
-      const lines = incomingGifts.filter((a) => ['sent', 'received'].includes(a.status)).map((a) =>
-        `Волна ${a.round} · ${a.status === 'sent' ? 'отправка отмечена' : 'подарок получен'}${a.track ? '\nТрек: <code>' + esc(a.track) + '</code>' : ''}${a.pickupCode ? '\nКод получения: <tg-spoiler>' + esc(a.pickupCode) + '</tg-spoiler>' : ''}`);
-      const rows = incomingGifts.length === 1 ? [[['💬 Написать своему Санте', 'msg:s:' + incomingGifts[0].round]]]
-        : incomingGifts.length ? [[['💬 Написать своему Санте', 'chat:s']]] : [];
-      return answer('Дедлайн отправки подарков — 15 декабря.'
-        + (lines.length ? '\n\n' + lines.join('\n\n') : incomingGifts.length ? '\nОтправка пока не отмечена в боте.' : '')
-        + (rows.length ? '\n\nЕсли хочешь уточнить статус у отправителя, можешь анонимно написать своему Санте по кнопке ниже.' : ''), rows);
     }
     if (shipment) {
       const pending = assignments.filter((a) => a.status === 'assigned' && supportPair(db, user, a.round));
@@ -591,7 +634,8 @@ function createBot({ core, secret, siteUrl, username }) {
     }
     const details = assignments.filter((a) => supportPair(db, user, a.round)).map((a) =>
       `🌊 <b>Волна ${a.round}</b>\nПВЗ Ozon: <tg-spoiler>${esc(a.recipient.address || 'не указан')}</tg-spoiler>\nТелефон: <tg-spoiler>${esc(a.recipient.phone || 'не указан')}</tg-spoiler>\nПожелания: ${esc(a.recipient.wishes || 'не указаны')}`);
-    return answer(details.join('\n\n') || 'Для этой волны пока нет опубликованных данных получателя.');
+    return answer(details.join('\n\n') || 'Для этой волны пока нет опубликованных данных получателя.',
+      details.length ? [[['🎁 Кому я дарю', 'whom']], [['💬 Написать получателю', 'chat:r']]] : []);
   }
 
   function helpParticipantAction(db, ctx, out, chatId, user, st, data) {
@@ -602,6 +646,7 @@ function createBot({ core, secret, siteUrl, username }) {
       return;
     }
     if (action === 'human') return helpForward(db, out, chatId, st);
+    if (action === 'santa') return santaProblem(db, out, chatId, user, st, request).forwarded;
     if (action === 'cancel') {
       delete st.request;
       out.push({ chat_id: chatId, text: 'Хорошо, оставил статус посылки как есть.' });
@@ -630,8 +675,8 @@ function createBot({ core, secret, siteUrl, username }) {
       return;
     }
     if (action === 'reply') {
-      db.tgState[chatId] = { flow: 'helpreply', target };
-      out.push({ chat_id: chatId, text: 'Напиши ответ участнику одним сообщением. /cancel — отмена.' });
+      db.tgState[chatId] = { flow: 'helpreply', target, buttons: [] };
+      out.push({ chat_id: chatId, text: 'Напиши ответ участнику. Перед отправкой можно добавить кнопки. /cancel — отмена.' });
       return;
     }
     if (action === 'sent') {
@@ -648,6 +693,65 @@ function createBot({ core, secret, siteUrl, username }) {
     }
     out.push({ chat_id: target, text: '💬 <b>Ответ организатора:</b>\n' + replies[action] });
     out.push({ chat_id: chatId, text: '✅ Ответ отправлен.' });
+  }
+
+  const HELP_REPLY_BUTTONS = { chatSanta: '💬 Написать отправителю', chatRecipient: '💬 Написать получателю',
+    whom: core.BUTTON_KINDS.whom, qr: '📷 Передать QR-код получателю', pickup: '📬 Мой код и QR для получения',
+    ...Object.fromEntries(Object.entries(core.BUTTON_KINDS).filter(([kind]) => !['chatSanta', 'chatRecipient', 'whom'].includes(kind))) };
+
+  function helpDraftPanel(out, chatId, draft, picking, messageId) {
+    const data = (action, kind) => `hd:${draft.token}:${action}${kind ? ':' + kind : ''}`;
+    const rows = picking ? Object.entries(HELP_REPLY_BUTTONS).map(([kind, label]) =>
+      [[(draft.buttons.includes(kind) ? '✓ ' : '+ ') + label, data('toggle', kind)]]) : [];
+    rows.push(picking ? [['Готово', data('preview')]] : [['＋ Добавить кнопки', data('pick')], ['✏️ Изменить текст', data('edit')]]);
+    rows.push([['📨 Отправить', data('send')], ['Отмена', data('cancel')]]);
+    const labels = draft.buttons.map((kind) => HELP_REPLY_BUTTONS[kind]);
+    const preview = '<b>Ответ участнику</b>\n\n' + esc(draft.text)
+      + (labels.length ? '\n\n<b>Кнопки:</b> ' + labels.map(esc).join(', ') : '');
+    out.push({ chat_id: chatId, text: picking ? '<b>Выбери кнопки для ответа</b>' + (labels.length ? '\n' + labels.map(esc).join(', ') : '') : preview,
+      reply_markup: ib(rows), ...(messageId ? { method: 'editMessageText', message_id: messageId, parse_mode: 'HTML' } : {}) });
+  }
+
+  function helpDraftAction(db, out, chatId, callback, draft) {
+    if (!isAdmin(db, chatId)) return;
+    const [, token, action, kind] = callback.data.split(':');
+    if (draft?.flow !== 'helpreply' || !draft.text || draft.token !== token) {
+      out.push({ chat_id: chatId, text: 'Черновик уже закрыт или изменён.' });
+      return;
+    }
+    if (action === 'cancel') {
+      delete db.tgState[chatId];
+      out.push({ chat_id: chatId, text: 'Отменил отправку.' });
+      return;
+    }
+    if (action === 'edit') {
+      draft.token = null;
+      out.push({ chat_id: chatId, text: 'Пришли новую версию текста. Выбранные кнопки сохраню.' });
+      return;
+    }
+    if (action === 'send') {
+      const buttons = draft.buttons.flatMap((id) => {
+        const text = HELP_REPLY_BUTTONS[id];
+        if (id === 'qr') return [[{ text, callback_data: 'pick:choose' }]];
+        if (id === 'pickup') return [[{ text, url: siteUrl + '/cabinet.html#gift' }]];
+        return notifButtons([{ kind: id, text }])?.inline_keyboard || [];
+      });
+      delete db.tgState[chatId];
+      out.push({ chat_id: draft.target, text: '💬 <b>Ответ организатора:</b>\n' + esc(draft.text),
+        ...(buttons.length ? { reply_markup: { inline_keyboard: buttons } } : {}) });
+      out.push({ chat_id: chatId, text: '✅ Ответ отправлен.' });
+      mirrorOrganizerReply(db, out, chatId);
+      return;
+    }
+    if (action === 'toggle' && Object.hasOwn(HELP_REPLY_BUTTONS, kind)) {
+      if (draft.buttons.includes(kind)) draft.buttons = draft.buttons.filter((id) => id !== kind);
+      else if (draft.buttons.length < core.BROADCAST_BUTTON_LIMIT) draft.buttons.push(kind);
+      else {
+        out.push({ chat_id: chatId, text: `Можно добавить до ${core.BROADCAST_BUTTON_LIMIT} кнопок.` });
+        return;
+      }
+    }
+    helpDraftPanel(out, chatId, draft, action === 'pick' || action === 'toggle', callback.message.message_id);
   }
 
   // ---------- сценарии ----------
@@ -1008,11 +1112,13 @@ function createBot({ core, secret, siteUrl, username }) {
         const request = st?.request;
         const forwarded = helpParticipantAction(db, ctx, out, chatId, u0, st, d);
         const button = msg.reply_markup?.inline_keyboard?.flat().find((b) => b.callback_data === d)?.text
-          || ({ human: 'Позвать организатора', sent: 'Подтвердить отправку', cancel: 'Отмена' })[d.split(':')[1]];
+          || ({ human: 'Позвать организатора', sent: 'Подтвердить отправку', santa: 'Проблема с моим Сантой', cancel: 'Отмена' })[d.split(':')[1]];
         mirrorHelp(db, out, chatId, u0, helpKey(u0, from), out.filter((o) => o.chat_id === chatId), { request, button, forwarded });
       } else if (d.startsWith('ha:')) {
         helpOrganizerAction(db, ctx, out, chatId, d);
         mirrorOrganizerReply(db, out, chatId);
+      } else if (d.startsWith('hd:')) {
+        helpDraftAction(db, out, chatId, cb, st);
       } else if (['chat', 'chat:s', 'chat:r'].includes(d)) {
         chatMenu(db, ctx, out, chatId, d.split(':')[1]);
         if (st?.flow === 'help') mirrorHelp(db, out, chatId, u0, helpKey(u0, from),
@@ -1065,11 +1171,11 @@ function createBot({ core, secret, siteUrl, username }) {
             db.tgState[chatId] = { flow: 'msg', to: who === 's' ? 'santa' : 'recipient', round, expectedPeer };
             const history = (pair.messages || []).slice(-3).map((m) => {
               const mine = m.from === (who === 's' ? 'recipient' : 'santa');
-              return `${mine ? 'Вы' : 'Собеседник'}: ${esc(m.text)}`;
+              return `${mine ? 'Вы' : 'Собеседник'}: ${m.hasPhoto ? '📷 ' : ''}${esc(m.text)}`;
             });
             out.push({ chat_id: chatId, text: `💬 <b>${chatButton(who, round)[0]}</b>\n`
               + (history.length ? history.join('\n') + '\n\n' : '')
-              + 'Следующее сообщение отправится анонимно. /cancel — отмена.' });
+              + 'Следующее сообщение отправится анонимно. Можно прислать текст или фото с подписью. /cancel — отмена.' });
           }
         }
       } else if (d === 'pickdone') {
@@ -1081,6 +1187,16 @@ function createBot({ core, secret, siteUrl, username }) {
             call(db, ctx, 'POST', '/api/pickup', { round: s0.round || undefined, code: s0.code || '', tgPhotos: s0.tgPhotos }, { userId: u0.id });
             out.push({ chat_id: chatId, text: '✅ Передал получателю: «заказ приехал, забирайте» 📬 Спасибо, Санта!', reply_markup: isAdmin(db, chatId) ? ADMIN_KB : MAIN_KB });
           } catch (e) { if (!(e instanceof core.SantaError)) throw e; out.push({ chat_id: chatId, text: '⚠️ ' + esc(e.message), reply_markup: isAdmin(db, chatId) ? ADMIN_KB : MAIN_KB }); }
+        }
+      } else if (d === 'pick:choose') {
+        if (!u0 || u0.banned) notLinked(out, chatId);
+        else {
+          const eligible = call(db, ctx, 'GET', '/api/me', null, { userId: u0.id }).assignments
+            .filter((gift) => gift.status !== 'received' && supportPair(db, u0, gift.round));
+          if (eligible.length) out.push({ chat_id: chatId, text: 'Выбери посылку, для которой хочешь передать код или QR получателю.',
+            reply_markup: ib(eligible.map((gift) => [[`📬 Посылка · Волна ${gift.round}`, 'pick:' + gift.round]])) });
+          else out.push({ chat_id: chatId, text: 'Сейчас нет посылок, для которых можно передать код или QR.',
+            reply_markup: ib([[['🎁 Кому я дарю', 'whom']], [['🆘 Нужна помощь', 'support']]]) });
         }
       } else if (d.startsWith('pick:')) {
         if (!u0) notLinked(out, chatId);
@@ -1301,20 +1417,27 @@ function createBot({ core, secret, siteUrl, username }) {
     }
     if (text === '/help' || text === BTN.help) { startHelp(db, out, chatId, from); return { out, actingUid }; }
     if (st?.flow === 'helpreply' && isAdmin(db, chatId) && text && !text.startsWith('/')) {
-      delete db.tgState[chatId];
-      out.push({ chat_id: st.target, text: '💬 <b>Ответ организатора:</b>\n' + esc(text.slice(0, 1800)) });
-      out.push({ chat_id: chatId, text: '✅ Ответ отправлен.' });
-      mirrorOrganizerReply(db, out, chatId);
+      if (text.length > 1800) {
+        out.push({ chat_id: chatId, text: 'Сократи ответ до 1800 символов и пришли его ещё раз.' });
+        return { out, actingUid };
+      }
+      st.text = text;
+      st.buttons = st.buttons || [];
+      st.token = crypto.randomBytes(6).toString('hex');
+      helpDraftPanel(out, chatId, st, false);
       return { out, actingUid };
     }
-    if (st && st.flow === 'help') {
+    const opensHelp = (!st || st.flow === 'msgAlbum') && text && !text.startsWith('/')
+      && (isSantaProblem(text) || isIncomingQuestion(text));
+    if (st?.flow === 'help' || opensHelp) {
       if (text === BTN.done || text === '/cancel') {
         delete db.tgState[chatId];
         out.push({ chat_id: chatId, text: st.forwarded ? 'Спасибо! Организаторы ответят здесь.' : 'Если появится ещё вопрос, снова открой поддержку.', reply_markup: u0 ? (isAdmin(db, chatId) ? ADMIN_KB : MAIN_KB) : { remove_keyboard: true } });
         mirrorHelp(db, out, chatId, u0, helpKey(u0, from), out.slice(), { message: update.message });
         return { out, actingUid };
       }
-      const { forwarded, request = st.request } = helpMessage(db, ctx, out, chatId, update.message, from, st, update.update_id) || {};
+      const state = opensHelp ? helpState(db, chatId, helpKey(u0, from)) : st;
+      const { forwarded, request = state.request } = helpMessage(db, ctx, out, chatId, update.message, from, state, update.update_id) || {};
       mirrorHelp(db, out, chatId, u0, helpKey(u0, from), out.slice(), { message: update.message, forwarded, request });
       return { out, actingUid };
     }
@@ -1340,12 +1463,21 @@ function createBot({ core, secret, siteUrl, username }) {
         formInput(db, ctx, out, chatId, st, text);
         return { out, actingUid };
       }
-      if (st.flow === 'msg' && text && !Object.values(BTN).includes(text)) {
-        delete db.tgState[chatId];
+      const photo = update.message.photo?.at(-1)?.file_id;
+      const album = update.message.media_group_id;
+      const continuingAlbum = st.flow === 'msgAlbum' && photo && album === st.album && ctx.now() < st.expiresAt;
+      if (u0 && (continuingAlbum || (st.flow === 'msg' && (photo || (text && !Object.values(BTN).includes(text)))))) {
         try {
-          call(db, ctx, 'POST', '/api/msg', { to: st.to, round: st.round || undefined, expectedPeer: st.expectedPeer, text }, { userId: u0.id });
-          out.push({ chat_id: chatId, text: st.to === 'santa' ? '✅ Отправлено вашему Санте — анонимно. Ответ придёт сюда.' : '✅ Отправлено вашему получателю — анонимно. Ответ придёт сюда.', reply_markup: isAdmin(db, chatId) ? ADMIN_KB : MAIN_KB });
-        } catch (e) { if (!(e instanceof core.SantaError)) throw e; out.push({ chat_id: chatId, text: '⚠️ ' + esc(e.message), reply_markup: isAdmin(db, chatId) ? ADMIN_KB : MAIN_KB }); }
+          call(db, ctx, 'POST', '/api/msg', { to: st.to, round: st.round, expectedPeer: st.expectedPeer,
+            text: photo ? update.message.caption : text, tgPhoto: photo }, { userId: u0.id, telegram: true });
+          if (photo && album) db.tgState[chatId] = { ...st, flow: 'msgAlbum', album, expiresAt: ctx.now() + 120000 };
+          else delete db.tgState[chatId];
+          if (!continuingAlbum) out.push({ chat_id: chatId, text: st.to === 'santa' ? '✅ Отправлено вашему Санте — анонимно. Ответ придёт сюда.' : '✅ Отправлено вашему получателю — анонимно. Ответ придёт сюда.', reply_markup: isAdmin(db, chatId) ? ADMIN_KB : MAIN_KB });
+        } catch (e) {
+          if (!(e instanceof core.SantaError)) throw e;
+          if (e.status === 404 || e.status === 409) delete db.tgState[chatId];
+          out.push({ chat_id: chatId, text: '⚠️ ' + esc(e.message), reply_markup: isAdmin(db, chatId) ? ADMIN_KB : MAIN_KB });
+        }
         return { out, actingUid };
       }
       if (st.flow === 'pick' && update.message.photo && update.message.photo.length) {
@@ -1437,13 +1569,21 @@ function createBot({ core, secret, siteUrl, username }) {
       const u = db.users.find((x) => x.id === n.userId);
       if (!u) continue;
       if (u.tgChatId && u.id !== exceptUid && (!n.broadcastId || n.direct || noticeOn(userNotices(db, u.id), 'broadcasts'))) {
+        const replyButton = n.action === 'msg' && n.msg && ib([[[n.msg.reply === 'santa' ? '↩️ Ответить Санте' : '↩️ Ответить получателю',
+          `msg:${n.msg.reply === 'santa' ? 's' : 'r'}:${n.msg.round}`]]]);
+        if (replyButton && n.msg.tgPhoto) {
+          const caption = [n.msg.heading, n.msg.caption].filter(Boolean).join('\n\n');
+          if (caption.length > 1024) out.push({ chat_id: u.tgChatId, text: esc(n.msg.heading) });
+          out.push({ method: 'sendPhoto', chat_id: u.tgChatId, photo: n.msg.tgPhoto,
+            caption: caption.length <= 1024 ? caption : n.msg.caption, reply_markup: replyButton });
+          continue;
+        }
         out.push({
           chat_id: u.tgChatId,
           text: (n.action === 'msg' ? '' : '🔔 ') + esc(n.text),
-          reply_markup: n.action === 'msg' && n.msg ? ib([[[n.msg.reply === 'santa' ? '↩️ Ответить Санте' : '↩️ Ответить получателю', `msg:${n.msg.reply === 'santa' ? 's' : 'r'}:${n.msg.round}`]]])
-            : n.action === 'account-restored' ? ib([[['Личный кабинет', siteUrl + '/cabinet.html']]])
+          reply_markup: replyButton || (n.action === 'account-restored' ? ib([[['Личный кабинет', siteUrl + '/cabinet.html']]])
             : n.action === 'raffle-start' ? raffleChannelButtons('🎁 Участвовать в розыгрыше')
-            : n.buttons && n.buttons.length ? notifButtons(n.buttons) : n.action === 'whom' ? WHOM_WAVE_BTN : n.action === 'gift' ? ib([[['🎉 Я получил подарок', 'received']]]) : n.action === 'wave2' ? W2_BTN : n.action === 'wavejoin' ? WAVEJOIN_BTN : undefined,
+            : n.buttons && n.buttons.length ? notifButtons(n.buttons) : n.action === 'whom' ? WHOM_WAVE_BTN : n.action === 'gift' ? ib([[['🎉 Я получил подарок', 'received']]]) : n.action === 'wave2' ? W2_BTN : n.action === 'wavejoin' ? WAVEJOIN_BTN : undefined),
         });
         photosOf(n).forEach((ph, i) => out.push({ method: 'sendPhoto', chat_id: u.tgChatId, photo: ph, caption: i ? undefined : n.tgCaption || '📷 Фото от вашего Тайного Санты' }));
       }
