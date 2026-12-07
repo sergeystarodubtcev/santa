@@ -95,7 +95,7 @@ test('бот: фото вместо трек-номера — получател
   bot.handleUpdate(db, c, { update_id: 1, callback_query: { id: 'c', data: 'sentw:1', from: { id: 700 }, message: { chat: { id: 700, type: 'private' } } } });
   const n0 = db.notifications.length;
   const r = bot.handleUpdate(db, c, { update_id: 2, message: { message_id: 2, chat: { id: 700, type: 'private' }, from: { id: 700 }, caption: 'TRK-77', photo: [{ file_id: 'small' }, { file_id: 'BIG_FILE_ID' }] } });
-  assert.match(r.out.map((o) => o.text || '').join(' '), /подарок отправлен/);
+  assert.match(r.out.map((o) => o.text || '').join(' '), /подарок отправлен/i);
   const p = db.pairs.find((x) => x.santaId === ids[0]);
   assert.deepEqual([p.status, p.track, p.tgPhoto], ['sent', 'TRK-77', 'BIG_FILE_ID']);
   const pushed = bot.pushNotifications(db, db.notifications.slice(n0), ids[0]);

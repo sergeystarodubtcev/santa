@@ -239,7 +239,6 @@
     $('[data-raffle-stats]').innerHTML = [
       [r.entries, 'Записались'], [r.eligible, 'С номерками'], [r.tickets, 'Номерков в розыгрыше'],
     ].map(([number, label]) => `<div class="card tile"><b>${Number(number)}</b><span>${label}</span></div>`).join('');
-    $('[data-raffle-sync]').hidden = !!r.draw;
     $('[data-raffle-announce]').hidden = !!r.announcement || !!r.draw;
     $('[data-raffle-announcement]').textContent = r.announcement
       ? `Поставлено в рассылку: объявлений — ${r.announcement.users}.`
@@ -283,23 +282,6 @@
     label: 'Отправить объявление',
     apply: async () => renderRaffle(await Api.post('/api/admin/raffle/announce', {}, A)),
   }));
-
-  $('[data-raffle-sync]').addEventListener('click', async (event) => {
-    const button = event.currentTarget;
-    const status = $('[data-raffle-sync-result]');
-    button.disabled = true;
-    status.textContent = '';
-    $('[data-raffle-error]').textContent = '';
-    try {
-      const result = await Api.post('/api/admin/raffle/sync', {}, A);
-      renderRaffle(result);
-      status.textContent = result.added ? `Новых номерков выдано: ${result.added}.` : 'Все подходящие отправки уже учтены.';
-    } catch (e) {
-      $('[data-raffle-error]').textContent = e.message;
-    } finally {
-      button.disabled = false;
-    }
-  });
 
   $('[data-raffle-draw]').addEventListener('submit', (event) => {
     event.preventDefault();

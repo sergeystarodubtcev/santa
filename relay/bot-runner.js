@@ -12,6 +12,7 @@
  */
 const crypto = require('node:crypto');
 const { publishRafflePost } = require('../cloud/raffle-post.js');
+const { raffleMembership } = require('../cloud/raffle-membership.js');
 
 const TOKEN = process.env.TG_BOT_TOKEN;
 const API = (process.env.SITE_API || '').replace(/\/$/, '');
@@ -164,7 +165,8 @@ async function checkWatch() {
     if (!updates) { await sleep(3000); continue; }
     for (const u of updates) {
       offset = u.update_id + 1;
-      const res = await site('/api/tg/relay', { update: u });
+      const membership = await raffleMembership(u, tg, Number(TOKEN.split(':')[0]));
+      const res = await site('/api/tg/relay', { update: u, raffleMembership: membership });
       await deliver(res.out);
       if (u.message && u.message.photo) lastOutbox = 0; // фото из бота — сразу скачать для сайта
       handled++;

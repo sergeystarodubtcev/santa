@@ -482,6 +482,7 @@
 
   function deleteUser(db, uid) {
     const chatId = db.users.find((u) => u.id === uid)?.tgChatId;
+    if (db.tgHelpHistory) db.tgHelpHistory = db.tgHelpHistory.filter((record) => record.uid !== uid && (chatId == null || record.chatId !== chatId));
     if (chatId != null) {
       if (db.tgHelpRecent) db.tgHelpRecent = db.tgHelpRecent.filter((entry) => entry.chatId !== chatId);
       if (db.tgHelpReportPages) db.tgHelpReportPages = db.tgHelpReportPages.filter((report) => report.chatId !== chatId);
@@ -1042,7 +1043,6 @@
 
   function tick(db, ctx) {
     let changed = absorbWaitlist(db, ctx) > 0;
-    if (awardRaffleTickets(db) > 0) changed = true;
     for (const w of db.waves || []) {
       if (w.status !== 'open' || !w.drawAt || w.drawAtDone || ctx.now() < Date.parse(w.drawAt)) continue;
       w.drawAtDone = ctx.now();
@@ -1141,7 +1141,7 @@
     const users = db.users.filter((u) => !u.banned);
     for (const u of users) {
       notify(db, ctx, u.id,
-        `Всем привет! У нас объявляется розыгрыш Тайного Санты 🎁 Отметьте отправку до конца 9 декабря по московскому времени. За каждую волну бот автоматически выдаст номерок. Свои номерки можно посмотреть в разделе «Розыгрыш». Итоги — ${RAFFLE_RESULTS_DAY}!`, 'info', 'raffle-start');
+        `Розыгрыш Тайного Санты 🎁 Отметьте отправку до конца 9 декабря по Москве, подпишитесь на оба канала и получите билет в боте. Итоги — ${RAFFLE_RESULTS_DAY}!`, 'info', 'raffle-start');
       db.notifications[db.notifications.length - 1].broadcastId = 'raffle-announcement';
     }
     raffle.announcement = { at: ctx.now(), users: users.length };
@@ -1164,29 +1164,26 @@
     return db.pairs.filter((p) => users.has(p.santaId) && raffleShipment(db, p));
   }
 
-  function awardRaffleTickets(db, uid) {
-    if (db.raffle?.draw) return 0;
-    const shipments = raffleShipments(db, uid);
-    if (!shipments.length) return 0;
+  function claimRaffleTicket(db, uid) {
+    const shipment = raffleShipments(db, uid).sort((a, b) => pairRound(a) - pairRound(b))[0];
+    if (!shipment || db.raffle?.draw || db.raffle?.tickets.some((t) => t.uid === uid)) return false;
     const raffle = db.raffle = db.raffle || { entries: {}, tickets: [], draw: null };
-    const issued = new Set(raffle.tickets.map((t) => `${t.uid}:${t.round}`));
-    let added = 0;
-    for (const pair of shipments) {
-      const uid = pair.santaId;
-      const round = pairRound(pair);
-      const key = `${uid}:${round}`;
-      raffle.entries[uid] = true;
-      if (issued.has(key)) continue;
-      raffle.tickets.push({ uid, round, number: raffle.tickets.length + 1 });
-      issued.add(key);
-      added++;
-    }
-    return added;
+    const number = raffle.tickets.reduce((max, ticket) => Math.max(max, ticket.number), 0) + 1;
+    raffle.entries[uid] = true;
+    raffle.tickets.push({ uid, round: pairRound(shipment), number });
+    return true;
+  }
+
+  function inviteToRaffle(db, ctx, pair, firstShipment) {
+    if (!firstShipment || db.raffle?.draw || !raffleShipment(db, pair)
+      || db.raffle?.tickets.some((ticket) => ticket.uid === pair.santaId)
+      || db.notifications.some((n) => n.userId === pair.santaId && n.action === 'raffle-invite')) return;
+    notify(db, ctx, pair.santaId, '🎟 Отправка отмечена. Подпишитесь на оба канала и получите билет на розыгрыш в боте.', 'info', 'raffle-invite');
   }
 
   function raffleView(db, uid) {
     const raffle = db.raffle;
-    return { joined: !!(raffle && raffle.entries[uid]), closed: !!(raffle && raffle.draw),
+    return { joined: !!(raffle && raffle.entries[uid]), closed: !!(raffle && raffle.draw), canClaim: raffleShipments(db, uid).length > 0,
       tickets: raffle ? raffle.tickets.filter((t) => t.uid === uid).map(({ round, number }) => ({ round, number })) : [] };
   }
 
@@ -1221,14 +1218,16 @@
   function markSent(db, ctx, userId, body) {
     const pair = body && Number(body.round) ? pairOfWave(db, userId, 'santaId', Number(body.round)) : outPair(db, userId);
     if (!pair) fail(404, 'У вас пока нет получателя');
+    const firstShipment = pair.status === 'assigned';
     pair.status = pair.status === 'received' ? 'received' : 'sent';
     pair.track = str(body && body.track, 80);
     pair.sentAt = pair.sentAt || ctx.now();
     if (body && body.tgPhoto) pair.tgPhoto = str(body.tgPhoto, 300);
     notify(db, ctx, pair.recipientId, 'Вам подарок от Деда Мороза! 🎁 Посылка уже в пути' + (pair.track ? ' (трек: ' + pair.track + ')' : '')
       + (pair.photoId || pair.tgPhoto ? '. Санта прикрепил фото (например, QR-код) — оно в «Мой подарок» в личном кабинете.' : ''), 'gift', 'gift');
+    db.notifications[db.notifications.length - 1].giftRound = pairRound(pair);
     if (pair.tgPhoto) db.notifications[db.notifications.length - 1].tgPhoto = pair.tgPhoto;
-    awardRaffleTickets(db, userId);
+    inviteToRaffle(db, ctx, pair, firstShipment);
     return pair;
   }
 
@@ -1242,12 +1241,13 @@
     const photoIds = [].concat((body && body.photoIds) || []).map(String).filter((x) => /^[a-f0-9]{16,40}$/.test(x)).slice(0, 10);
     const tgPhotos = [].concat((body && body.tgPhotos) || [], body && body.tgPhoto ? [body.tgPhoto] : []).map((x) => str(x, 300)).filter(Boolean).slice(0, 10);
     if (!code && !photoIds.length && !tgPhotos.length) fail(400, 'Напишите код получения или прикрепите фото штрихкода / QR');
-    if (pair.status === 'assigned') { pair.status = 'sent'; pair.sentAt = pair.sentAt || ctx.now(); }
+    const firstShipment = pair.status === 'assigned';
+    if (firstShipment) { pair.status = 'sent'; pair.sentAt = pair.sentAt || ctx.now(); }
     if (code) pair.pickupCode = code;
     if (pair.pickupTgPhoto) { pair.pickupTgPhotos = [pair.pickupTgPhoto]; delete pair.pickupTgPhoto; }
     if (photoIds.length) pair.pickupPhotos = [...new Set((pair.pickupPhotos || []).concat(photoIds))].slice(-20);
     if (tgPhotos.length) pair.pickupTgPhotos = (pair.pickupTgPhotos || []).concat(tgPhotos).slice(-20);
-    awardRaffleTickets(db, pair.santaId);
+    inviteToRaffle(db, ctx, pair, firstShipment);
     pair.arrivedAt = ctx.now();
     pair.pickupBy = by;
     const r = pairRound(pair);
@@ -1256,6 +1256,7 @@
       + (code ? `\nКод получения: ${code}` : '') + (nPh ? `\n📷 Штрихкод / QR — на фото${photoIds.length ? ' (и в «Мой подарок» в личном кабинете)' : ''}.` : '')
       + '\nКогда заберёте — нажмите «🎉 Я получил подарок».', 'gift', 'gift');
     const n = db.notifications[db.notifications.length - 1];
+    n.giftRound = r;
     n.buttons = [{ kind: 'received' }];
     if (tgPhotos.length) { n.tgPhoto = tgPhotos[0]; n.tgPhotos = tgPhotos; n.tgCaption = '📬 Штрихкод / QR для получения'; }
     if (photoIds.length) { n.sitePhotos = photoIds; n.tgCaption = '📬 Штрихкод / QR для получения'; }
@@ -1275,6 +1276,7 @@
       : db.pairs.filter((p) => p.recipientId === userId && published(db, pairRound(p))).sort(byRoundDesc).find((p) => p.status === 'sent') || inPair(db, userId);
     if (!pair) fail(404, 'Подарок не найден');
     if (pair.status === 'assigned') fail(409, 'Ваш Санта ещё не отметил отправку');
+    if (pair.status === 'received') return pair;
     pair.status = 'received';
     pair.receivedAt = ctx.now();
     notify(db, ctx, pair.santaId, 'Ваш подарок получен! Спасибо, что вы настоящий Санта ☕✨', 'success');
@@ -1541,12 +1543,10 @@
       case 'GET /api/raffle': return ok(raffleView(db, needUser()));
       case 'POST /api/raffle/join': {
         const uid = needUser();
-        if (getUser(db, uid).banned) fail(403, 'Обратитесь к организаторам');
-        if (db.raffle && db.raffle.draw) return ok(raffleView(db, uid));
-        db.raffle = db.raffle || { entries: {}, tickets: [], draw: null };
-        db.raffle.entries[uid] = true;
-        awardRaffleTickets(db, uid);
-        return ok(raffleView(db, uid), true);
+        const user = getUser(db, uid);
+        if (user.banned || !user.tgChatId || ctx.raffleVerifiedChat !== user.tgChatId) fail(403, 'Подтвердите обе подписки в Telegram-боте');
+        const changed = claimRaffleTicket(db, uid);
+        return ok(raffleView(db, uid), changed);
       }
       case 'GET /api/admin/raffle': needAdmin(); return ok(raffleAdminView(db));
       case 'POST /api/admin/raffle/announce': {
@@ -1556,18 +1556,16 @@
       }
       case 'POST /api/admin/raffle/sync': {
         needAdmin();
-        const added = awardRaffleTickets(db);
-        return ok({ ...raffleAdminView(db), added }, added > 0);
+        return ok({ ...raffleAdminView(db), added: 0 });
       }
       case 'POST /api/admin/raffle/draw': {
         needAdmin();
         const count = Number(body.count);
         if (db.raffle?.draw) fail(409, 'Розыгрыш уже проведён');
         if (!Number.isSafeInteger(count) || count < 1) fail(400, 'Укажите число победителей');
-        if (count > new Set(raffleShipments(db).map((p) => p.santaId)).size) fail(400, 'Победителей больше, чем участников с номерками');
-        awardRaffleTickets(db);
-        const raffle = db.raffle;
         let pool = eligibleRaffleTickets(db);
+        if (count > new Set(pool.map((ticket) => ticket.uid)).size) fail(400, 'Победителей больше, чем участников с номерками');
+        const raffle = db.raffle;
         const winners = [];
         for (let i = 0; i < count; i++) {
           const ticket = pool[Math.floor(ctx.random() * pool.length)];
@@ -2009,10 +2007,11 @@
         const p = db.pairs.find((x) => x.santaId === body.santaId && (!r || pairRound(x) === r));
         if (!p) fail(404, 'Пара не найдена');
         if (!['assigned', 'sent', 'received'].includes(body.status)) fail(400, 'Неверный статус');
+        const firstShipment = p.status === 'assigned';
         p.status = body.status;
         if (body.status !== 'assigned' && !p.sentAt) p.sentAt = ctx.now();
         if (body.status === 'received' && !p.receivedAt) p.receivedAt = ctx.now();
-        awardRaffleTickets(db, p.santaId);
+        inviteToRaffle(db, ctx, p, firstShipment);
         return ok(adminState(db), true);
       }
       case 'POST /api/admin/broadcast': {
@@ -2105,6 +2104,7 @@
         const copy = JSON.parse(JSON.stringify(db));
         copy.messages = (copy.messages || []).length; // переписка участников приватна — в бэкап не выгружаем
         delete copy.tgHelpReportPages;
+        delete copy.tgHelpHistory;
         if (copy.userAcc) { delete copy.userAcc.session; delete copy.userAcc.code; delete copy.userAcc.password; }
         return ok(copy);
       }
