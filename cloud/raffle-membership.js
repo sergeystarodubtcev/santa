@@ -1,7 +1,6 @@
 'use strict';
 
 const CHANNELS = [
-  { username: 'coffeemaniacs_channel', label: 'Кофеманьяки' },
   { username: 'speccof', label: 'Specialty Кофеёк' },
 ];
 const CHECK_ACTIONS = new Set(['raffle:check', 'raffle:claim', 'raffle:continue']);

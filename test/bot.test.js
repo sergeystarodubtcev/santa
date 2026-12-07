@@ -148,6 +148,8 @@ test('после жеребьёвки: уведомление с кнопкой 
   assert.ok(r.out.some((o) => o.method === 'editMessageReplyMarkup' && o.message_id === 72
     && o.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'giftstatus:r:1')));
   assert.equal(pair.status, 'received');
+  const receivedMenu = msg(db, rec.tgChatId, '🎉 Я получил подарок').out[0];
+  assert.deepEqual(receivedMenu.reply_markup.inline_keyboard.flat().map((button) => button.text), ['Первая волна — получено', '← Назад']);
 });
 
 test('напоминания: старт отправки, за 7/5/3/2 дня, последний день + админу, просрочка', () => {

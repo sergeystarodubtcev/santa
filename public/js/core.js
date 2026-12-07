@@ -1141,7 +1141,7 @@
     const users = db.users.filter((u) => !u.banned);
     for (const u of users) {
       notify(db, ctx, u.id,
-        `Розыгрыш Тайного Санты 🎁 Отметьте отправку до конца 9 декабря по Москве, подпишитесь на оба канала и получите билет в боте. Итоги — ${RAFFLE_RESULTS_DAY}!`, 'info', 'raffle-start');
+        `Розыгрыш Тайного Санты 🎁 Отметьте отправку до конца 9 декабря по Москве, подпишитесь на «Specialty Кофеёк» и получите билет в боте. Итоги — ${RAFFLE_RESULTS_DAY}!`, 'info', 'raffle-start');
       db.notifications[db.notifications.length - 1].broadcastId = 'raffle-announcement';
     }
     raffle.announcement = { at: ctx.now(), users: users.length };
@@ -1178,7 +1178,7 @@
     if (!firstShipment || db.raffle?.draw || !raffleShipment(db, pair)
       || db.raffle?.tickets.some((ticket) => ticket.uid === pair.santaId)
       || db.notifications.some((n) => n.userId === pair.santaId && n.action === 'raffle-invite')) return;
-    notify(db, ctx, pair.santaId, '🎟 Отправка отмечена. Подпишитесь на оба канала и получите билет на розыгрыш в боте.', 'info', 'raffle-invite');
+    notify(db, ctx, pair.santaId, '🎟 Отправка отмечена. Подпишитесь на «Specialty Кофеёк» и получите билет на розыгрыш в боте.', 'info', 'raffle-invite');
   }
 
   function raffleView(db, uid) {
@@ -1544,7 +1544,7 @@
       case 'POST /api/raffle/join': {
         const uid = needUser();
         const user = getUser(db, uid);
-        if (user.banned || !user.tgChatId || ctx.raffleVerifiedChat !== user.tgChatId) fail(403, 'Подтвердите обе подписки в Telegram-боте');
+        if (user.banned || !user.tgChatId || ctx.raffleVerifiedChat !== user.tgChatId) fail(403, 'Подтвердите подписку на «Specialty Кофеёк» в Telegram-боте');
         const changed = claimRaffleTicket(db, uid);
         return ok(raffleView(db, uid), changed);
       }

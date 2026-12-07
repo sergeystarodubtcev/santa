@@ -17,7 +17,7 @@ const as = (id) => ({ userId: id });
 const bot = createBot({ core, secret: 's', siteUrl: 'https://x', username: 'b' });
 let n = 0;
 const msg = (db, chat, text) => bot.handleUpdate(db, ctx, { update_id: ++n, message: { message_id: n, chat: { id: chat, type: 'private' }, from: { id: chat }, text } });
-const press = (db, chat, data, raffleMembership) => bot.handleUpdate(db, { ...ctx, raffleMembership }, { update_id: ++n, callback_query: { id: 'c' + n, data, from: { id: chat }, message: { chat: { id: chat, type: 'private' } } } });
+const press = (db, chat, data, raffleMembership, message = {}) => bot.handleUpdate(db, { ...ctx, raffleMembership }, { update_id: ++n, callback_query: { id: 'c' + n, data, from: { id: chat }, message: { ...message, chat: { id: chat, type: 'private' } } } });
 const texts = (r) => r.out.filter((o) => o.text).map((o) => o.text).join('\n');
 const buttons = (r) => r.out.flatMap((o) => (o.reply_markup && o.reply_markup.inline_keyboard ? o.reply_markup.inline_keyboard.flat().map((b) => b.callback_data) : []));
 
@@ -176,14 +176,29 @@ test('бот: «🌊 Следующие волны», запись с теми �
   assert.equal(db.notifications.length, count);
   const incoming = db.pairs.find((p) => p.round === 2 && p.santaId === ids[0]);
   const receiver = db.users.find((u) => u.id === incoming.recipientId);
-  call(db, 'POST', '/api/sent', { round: 1 }, as(db.pairs.find((p) => core.pairRound(p) === 1 && p.recipientId === receiver.id).santaId));
-  press(db, receiver.tgChatId, 'received:2');
-  assert.deepEqual(buttons(press(db, receiver.tgChatId, 'gotmenu')), ['received:1', 'giftstatus:r:2']);
+  const receive = (data) => press(db, receiver.tgChatId, data, undefined, { message_id: 203 });
+  const original = msg(db, receiver.tgChatId, '🎉 Я получил подарок').out[0];
+  assert.deepEqual(original.reply_markup.inline_keyboard.flat().map((button) => button.text), [
+    'Первая волна — Санта собирает подарок', 'Вторая волна — отправлено', '← Назад',
+  ]);
+  assert.deepEqual(buttons(receive('giftreceipt:view:1')), ['giftreceipt:list']);
+  assert.deepEqual(buttons(receive('giftreceipt:view:3')), ['giftreceipt:view:1', 'giftreceipt:view:2', 'giftreceipt:close']);
+  const second = receive('giftreceipt:view:2');
+  assert.equal(second.out[1].message_id, 203);
+  assert.deepEqual(buttons(second), ['giftreceipt:confirm:2', 'giftreceipt:list']);
+  const countBeforeBack = db.notifications.length;
+  assert.deepEqual(buttons(receive('giftreceipt:list')), ['giftreceipt:view:1', 'giftreceipt:view:2', 'giftreceipt:close']);
+  assert.equal(db.notifications.length, countBeforeBack);
+  assert.deepEqual(buttons(receive('giftreceipt:confirm:2')), ['giftstatus:r:2', 'giftreceipt:list']);
+  assert.match(receive('giftreceipt:list').out[1].reply_markup.inline_keyboard[1][0].text, /Вторая волна — получено/);
+  assert.equal(receive('giftreceipt:close').out[1].method, 'deleteMessage');
   const receivedCount = db.notifications.length;
   for (const data of ['received:2', 'giftstatus:r:2']) {
     assert.match(texts(press(db, receiver.tgChatId, data)), /уже получен/);
   }
   assert.equal(db.notifications.length, receivedCount);
+  db.serviceWaves = { ...(db.serviceWaves || {}), [receiver.id]: { 3: true } };
+  assert.match(receive('giftreceipt:list').out[1].reply_markup.inline_keyboard[2][0].text, /Третья волна — пара ещё не назначена/);
   // «собираю посылку» для 1-й волны
   press(db, 800, 'ack:1');
   assert.ok(db.pairs.find((p) => (p.round || 1) === 1 && p.santaId === ids[0]).ackAt);
@@ -309,7 +324,7 @@ test('снятие с одной волны сохраняет пары и ан�
   assert.equal(db.participations[ids[0]].moderation, 'approved');
 });
 
-test('розыгрыш: два канала, отдельное получение и один билет на участника', () => {
+test('розыгрыш: только Specialty Кофеёк, отдельное получение и один билет на участника', () => {
   const db = core.emptyDb();
   const ids = [0, 1, 2].map((i) => user(db, i));
   db.users[0].tgChatId = 902;
@@ -329,7 +344,7 @@ test('розыгрыш: два канала, отдельное получени
   assert.match(outgoing[0].text, /Розыгрыш Тайного Санты/);
   assert.match(outgoing[0].text, /Итоги — 10 декабря/);
   assert.deepEqual(outgoing[0].reply_markup.inline_keyboard.flat().map((button) => button.url || button.callback_data), [
-    'https://t.me/coffeemaniacs_channel', 'https://t.me/speccof', 'raffle:check',
+    'https://t.me/speccof', 'https://t.me/coffeemaniacs_channel', 'raffle:check',
   ]);
   const afterAnnounce = db.notifications.length;
   call(db, 'POST', '/api/admin/raffle/announce', {}, admin);
