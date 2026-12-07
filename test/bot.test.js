@@ -354,9 +354,11 @@ test('поддержка просит подтвердить отправку и
   const list = msg(restarted, 990, '✍️ Обращения');
   const stored = restarted.tgHelpHistory.find((record) => record.text === 'Нужна помощь с таможенной декларацией');
   assert.equal(stored.status, 'answered');
+  assert.deepEqual(stored.replies, ['Я уточню у службы доставки.']);
   assert.match(list.out[0].text, /Отвечено\nНужна помощь с таможенной декларацией/);
   const reopened = press(restarted, 990, `hh:view:${stored.id}:0`, {}, { message_id: 502 });
   assert.match(reopened.out[1].text, /Исходное сообщение[\s\S]*Нужна помощь с таможенной декларацией/);
+  assert.match(reopened.out[1].text, /Ответ организатора[\s\S]*Я уточню у службы доставки\./);
   assert.deepEqual(pressAdmin(send).out.map((o) => o.method), ['answerCallbackQuery']);
   const settings = pressAdmin('adm:alerts');
   assert.equal(settings.out[1].method, 'editMessageText');
@@ -413,4 +415,19 @@ test('старое обращение восстанавливается из с
   msg(db, 778, '/help', { first_name: 'Наташа' });
   msg(db, 778, 'Нужна помощь с таможней', { first_name: 'Наташа' });
   assert.match(msg(db, 990, '✍️ Обращения').out[0].text, /Наташа[\s\S]*Нужна помощь с таможней/);
+});
+
+test('быстрый ответ и команда /reply сохраняют текст в нужном обращении', () => {
+  const db = core.emptyDb();
+  db.tgAdmins = [990];
+  const from = { username: 'test_user' };
+  msg(db, 901, '/help', from);
+  const first = msg(db, 901, 'Вопрос о таможне', from).out.find((item) => item.chat_id === 990);
+  msg(db, 901, 'Новый вопрос по рекламации', from);
+  const quick = first.reply_markup.inline_keyboard.flat().find((button) => button.callback_data.startsWith('ha:detail:'));
+  press(db, 990, quick.callback_data);
+  msg(db, 990, '/reply @test_user Уточню детали по рекламации');
+  const [last, earlier] = db.tgHelpHistory;
+  assert.deepEqual(last.replies, ['Уточню детали по рекламации']);
+  assert.match(earlier.replies[0], /чуть подробнее/);
 });
