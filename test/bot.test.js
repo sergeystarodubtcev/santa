@@ -132,17 +132,21 @@ test('после жеребьёвки: уведомление с кнопкой 
   assert.match(texts(r), /Вы — Тайный Санта[\s\S]*ПВЗ Ozon/);
   assert.ok(!texts(r).includes('@' + rec.tg) && !texts(r).includes(rec.name + '</b>'), 'имя и ник получателя не показываем');
   // отправил с трек-номером
-  press(db, 300, 'sent');
+  press(db, 300, 'sentw:1', {}, { message_id: 71, reply_markup: r.out.find((o) => o.reply_markup?.inline_keyboard)?.reply_markup });
   const n1 = db.notifications.length;
   r = msg(db, 300, 'TRACK-777');
-  assert.match(texts(r), /подарок отправлен/);
+  assert.match(texts(r), /подарок отправлен/i);
   assert.equal(pair.status, 'sent');
   assert.equal(pair.track, 'TRACK-777');
+  assert.ok(r.out.some((o) => o.method === 'editMessageReplyMarkup' && o.message_id === 71
+    && o.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'giftstatus:s:1')));
   const toRec = bot.pushNotifications(db, db.notifications.slice(n1), r.actingUid).find((o) => o.chat_id === rec.tgChatId);
   assert.match(toRec.text, /Вам подарок от Деда Мороза/);
-  assert.equal(toRec.reply_markup.inline_keyboard[0][0].callback_data, 'received');
-  r = press(db, rec.tgChatId, 'received');
-  assert.match(texts(r), /подарок получен/);
+  assert.equal(toRec.reply_markup.inline_keyboard[0][0].callback_data, 'received:1');
+  r = press(db, rec.tgChatId, 'received:1', {}, { message_id: 72, reply_markup: toRec.reply_markup });
+  assert.match(texts(r), /подарок отмечен как полученный/);
+  assert.ok(r.out.some((o) => o.method === 'editMessageReplyMarkup' && o.message_id === 72
+    && o.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === 'giftstatus:r:1')));
   assert.equal(pair.status, 'received');
 });
 
@@ -288,7 +292,7 @@ test('поддержка просит подтвердить отправку и
   assert.match(texts(press(db, 901, confirm)), /Отправка в волне 1 подтверждена/);
   assert.equal(ownPair.status, 'sent');
   const n = db.notifications.length;
-  assert.match(texts(press(db, 901, confirm)), /вопрос уже закрыт/);
+  assert.match(texts(press(db, 901, confirm)), /уже отправлен/);
   assert.equal(db.notifications.length, n);
 
   msg(db, 902, '/help');
@@ -311,10 +315,11 @@ test('поддержка просит подтвердить отправку и
   const unknown = msg(db, 902, 'Нужна помощь с таможенной декларацией');
   assert.match(texts(unknown), /Передал твой вопрос/);
   const adminInbox = msg(db, 990, '✍️ Обращения');
-  assert.match(adminInbox.out[0].reply_markup.inline_keyboard[0][0].text, /🆘 @help_santa2/);
+  assert.match(adminInbox.out[0].text, /@help_santa2<\/b> · Ждёт ответа[\s\S]*таможенной декларацией/);
   const panel = { message_id: 501 };
   const pressAdmin = (data) => press(db, 990, data, {}, panel);
-  const prompt = pressAdmin(button(adminInbox, 'ha:reply:'));
+  const record = pressAdmin(button(adminInbox, 'hh:view:'));
+  const prompt = pressAdmin(button(record, 'hh:reply:'));
   assert.match(texts(prompt), /Напиши ответ @help_santa2/);
   assert.deepEqual(prompt.out.map((o) => o.method), ['answerCallbackQuery', 'editMessageText']);
   assert.equal(prompt.out[1].message_id, 501);
@@ -343,6 +348,13 @@ test('поддержка просит подтвердить отправку и
   assert.equal(back.out[1].message_id, 501);
   const close = pressAdmin(button(back, 'adm:inboxclose'));
   assert.deepEqual(close.out[1], { method: 'deleteMessage', chat_id: 990, message_id: 501 });
+  const restarted = JSON.parse(JSON.stringify(db));
+  const list = msg(restarted, 990, '✍️ Обращения');
+  const stored = restarted.tgHelpHistory.find((record) => record.text === 'Нужна помощь с таможенной декларацией');
+  assert.equal(stored.status, 'answered');
+  assert.match(list.out[0].text, /Отвечено\nНужна помощь с таможенной декларацией/);
+  const reopened = press(restarted, 990, `hh:view:${stored.id}:0`, {}, { message_id: 502 });
+  assert.match(reopened.out[1].text, /Исходное сообщение[\s\S]*Нужна помощь с таможенной декларацией/);
   assert.deepEqual(pressAdmin(send).out.map((o) => o.method), ['answerCallbackQuery']);
   const settings = pressAdmin('adm:alerts');
   assert.equal(settings.out[1].method, 'editMessageText');
@@ -387,4 +399,16 @@ test('поддержка открывается без сообщений, а д
   assert.equal(callback(990).out[1].message_id, 555);
   assert.equal(callback(901).out.length, 1);
   assert.match(db.tgHelpReportPages[0].pages.at(-1), /конец[\s\S]*Передал твой вопрос/);
+});
+
+test('старое обращение восстанавливается из сохранённого черновика и использует имя при отсутствии ника', () => {
+  const db = core.emptyDb();
+  db.tgAdmins = [990];
+  db.tgHelpRecent = [{ chatId: 777, key: 'id777', waiting: true }];
+  db.tgState[777] = { flow: 'help', request: { text: 'Сохранившийся вопрос' } };
+  const old = msg(db, 990, '✍️ Обращения');
+  assert.match(old.out[0].text, /Участник №777[\s\S]*Сохранившийся вопрос/);
+  msg(db, 778, '/help', { first_name: 'Наташа' });
+  msg(db, 778, 'Нужна помощь с таможней', { first_name: 'Наташа' });
+  assert.match(msg(db, 990, '✍️ Обращения').out[0].text, /Наташа[\s\S]*Нужна помощь с таможней/);
 });

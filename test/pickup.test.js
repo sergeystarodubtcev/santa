@@ -40,7 +40,7 @@ test('Санта в боте: «Я отправил» → кнопка «Зак�
   const note = db.notifications.slice(n0).find((x) => x.userId === pair.recipientId);
   assert.match(note.text, /приехал в пункт выдачи — можно забирать[\s\S]*Код получения: 123-456/);
   const push = bot.pushNotifications(db, [note], null);
-  assert.equal(push[0].reply_markup.inline_keyboard[0][0].callback_data, 'received');
+  assert.equal(push[0].reply_markup.inline_keyboard[0][0].callback_data, 'received:1');
   assert.ok(db.notifications.some((x) => x.userId === '@admins' && /передал для @.*код 123-456.*Получатель уведомлён/.test(x.text)));
   // в кабинете получателя код виден
   const me = call(db, 'GET', '/api/me', null, { userId: pair.recipientId });

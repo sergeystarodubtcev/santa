@@ -15,6 +15,7 @@ let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
 const { createBot, imgSig } = require('./bot.js');
+const { raffleMembership } = require('./raffle-membership.js');
 const { rafflePostInput, publishRafflePost } = require('./raffle-post.js');
 
 const BUCKET = process.env.BUCKET;
@@ -203,6 +204,17 @@ async function tgSend(list) {
   }
 }
 const botFor = (sec) => ((TG_TOKEN || TG_RELAY_SECRET) && TG_USERNAME ? createBot({ core, secret: sec.secret, siteUrl: SITE_URL, username: TG_USERNAME }) : null);
+async function directRaffleMembership(update) {
+  return raffleMembership(update, async (method, body) => {
+    try {
+      const response = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(6000),
+      });
+      const data = await response.json();
+      return data.ok ? data.result : null;
+    } catch { return null; }
+  }, Number(TG_TOKEN.split(':')[0]));
+}
 // Доставка исходящих сообщений: напрямую (если есть связь) или в очередь для ретранслятора.
 // В режиме ретранслятора вызывать ДО сохранения базы.
 function queueOut(db, out) {
@@ -313,7 +325,7 @@ async function pollTelegram(token, sec, bot) {
       db.tgOffset = update.update_id + 1;
       try {
         const n0 = db.notifications.length;
-        const res = bot.handleUpdate(db, makeCtx(auth, null), update);
+        const res = bot.handleUpdate(db, { ...makeCtx(auth, null), raffleMembership: await directRaffleMembership(update) }, update);
         out.push(...res.out, ...bot.pushNotifications(db, db.notifications.slice(n0), res.actingUid));
       } catch (e) { console.error('tg update', e); }
       handled++;
@@ -428,7 +440,7 @@ module.exports.handler = async function handler(event, context) {
       try {
         const db = await loadDb(token);
         const n0 = db.notifications.length;
-        const { out, actingUid } = bot.handleUpdate(db, makeCtx(auth, null), body);
+        const { out, actingUid } = bot.handleUpdate(db, { ...makeCtx(auth, null), raffleMembership: await directRaffleMembership(body) }, body);
         out.push(...bot.pushNotifications(db, db.notifications.slice(n0), actingUid));
         await s3('PUT', DB_KEY, token, JSON.stringify(db));
         await tgSend(out);
@@ -526,7 +538,7 @@ module.exports.handler = async function handler(event, context) {
       let out = [];
       if (path === '/api/tg/relay' && body.update) {
         const n0 = db.notifications.length;
-        const r = bot.handleUpdate(db, makeCtx(auth, null), body.update);
+        const r = bot.handleUpdate(db, { ...makeCtx(auth, null), raffleMembership: body.raffleMembership }, body.update);
         out = r.out.concat(bot.pushNotifications(db, db.notifications.slice(n0), r.actingUid));
       }
       const queue = db.tgOutbox || [];

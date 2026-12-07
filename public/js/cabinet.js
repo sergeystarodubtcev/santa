@@ -621,7 +621,7 @@
   function renderNotifs() {
     const list = me.notifications;
     $('[data-notifs]').innerHTML = list.length
-      ? list.map((n) => `<li class="${n.read ? '' : 'unread'} ${n.kind}">${esc(n.text)}${n.msg ? `<div class="notif-btns"><button class="btn btn-primary btn-sm" type="button" data-reply-to="${n.msg.reply === 'santa' ? 'santa' : 'recipient'}" data-round="${n.msg.round}">↩️ Ответить</button></div>` : n.action === 'raffle-start' ? '<div class="notif-btns"><a class="btn btn-ghost btn-sm" href="https://t.me/coffeemaniacs_bot?start=raffle" target="_blank" rel="noopener">🎁 Участвовать в розыгрыше</a></div>'
+      ? list.map((n) => `<li class="${n.read ? '' : 'unread'} ${n.kind}">${esc(n.text)}${n.msg ? `<div class="notif-btns"><button class="btn btn-primary btn-sm" type="button" data-reply-to="${n.msg.reply === 'santa' ? 'santa' : 'recipient'}" data-round="${n.msg.round}">↩️ Ответить</button></div>` : ['raffle-start', 'raffle-invite'].includes(n.action) ? '<div class="notif-btns"><a class="btn btn-ghost btn-sm" href="https://t.me/coffeemaniacs_bot?start=raffle" target="_blank" rel="noopener">🎁 Открыть розыгрыш в боте</a></div>'
         : notifButtons(n.buttons)}<time>${FX.fmtDateTime(n.createdAt)}</time></li>`).join('')
       : '<li>Пока тихо. Как будто перед большим завозом зерна.</li>';
     if (list.some((n) => !n.read)) setTimeout(() => Api.post('/api/notifications/read').catch(() => {}), 2500);
