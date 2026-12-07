@@ -14,12 +14,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
-      - name: Проверить права бота в обоих каналах
+      - name: Проверить права в канале розыгрыша
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         run: |
           node <<'JS'
-          const { raffleChannelAccess } = require('./cloud/raffle-membership.js');
+          const { CHANNELS, raffleChannelAccess } = require('./cloud/raffle-membership.js');
           const token = process.env.TG_BOT_TOKEN || '';
           const botId = Number(token.split(':')[0]);
           if (!Number.isSafeInteger(botId) || !botId) {
@@ -40,7 +40,11 @@ jobs:
               return null;
             }
           }
-          raffleChannelAccess(telegram, botId).then((channels) => {
+          Promise.all([telegram('getMe', {}), ...CHANNELS.map(({ username }) => telegram('getChat', { chat_id: '@' + username })),
+            raffleChannelAccess(telegram, botId)]).then(([bot, ...results]) => {
+            const channels = results.pop();
+            console.log('Бот: ' + (bot?.username ? '@' + bot.username : 'имя не подтверждено'));
+            for (const chat of results) if (chat) console.log('Канал: @' + chat.username + ' · ' + chat.title);
             for (const item of channels) console.log(item.channel + ': ' + (item.administrator ? 'бот — администратор' : 'права администратора не подтверждены'));
             if (channels.some((item) => !item.administrator)) process.exitCode = 1;
           }).catch(() => { process.exitCode = 1; });
