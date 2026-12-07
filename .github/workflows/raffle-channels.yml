@@ -1,0 +1,47 @@
+name: Проверка каналов розыгрыша
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  channels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Проверить права бота в обоих каналах
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        run: |
+          node <<'JS'
+          const { raffleChannelAccess } = require('./cloud/raffle-membership.js');
+          const token = process.env.TG_BOT_TOKEN || '';
+          const botId = Number(token.split(':')[0]);
+          if (!Number.isSafeInteger(botId) || !botId) {
+            console.error('TG_BOT_TOKEN не настроен.');
+            process.exit(1);
+          }
+          async function telegram(method, body) {
+            try {
+              const resp = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body), signal: AbortSignal.timeout(6000),
+              });
+              const data = await resp.json();
+              if (!data.ok) console.error(body.chat_id + ': ' + (data.description || 'Telegram отказал'));
+              return data.ok ? data.result : null;
+            } catch {
+              console.error(body.chat_id + ': Telegram недоступен');
+              return null;
+            }
+          }
+          raffleChannelAccess(telegram, botId).then((channels) => {
+            for (const item of channels) console.log(item.channel + ': ' + (item.administrator ? 'бот — администратор' : 'права администратора не подтверждены'));
+            if (channels.some((item) => !item.administrator)) process.exitCode = 1;
+          }).catch(() => { process.exitCode = 1; });
+          JS
