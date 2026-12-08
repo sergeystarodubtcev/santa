@@ -1,0 +1,31 @@
+name: Schedule approved Santa raffle results
+on:
+  push:
+    branches: [codex/santa-schedule-approved-20261209]
+    paths: [.github/workflows/queue-approved-raffle.yml, relay/queue-approved-raffle.cjs]
+permissions:
+  contents: read
+concurrency: santa-raffle-results-scheduling
+jobs:
+  schedule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Verify the channel and schedule the approved post
+        env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          CAPTION: ${{ secrets.RFL_20261209_CAPTION }}
+          IMAGE_1: ${{ secrets.RFL_20261209_IMAGE_1 }}
+          IMAGE_2: ${{ secrets.RFL_20261209_IMAGE_2 }}
+          IMAGE_3: ${{ secrets.RFL_20261209_IMAGE_3 }}
+          IMAGE_4: ${{ secrets.RFL_20261209_IMAGE_4 }}
+          IMAGE_5: ${{ secrets.RFL_20261209_IMAGE_5 }}
+          IMAGE_6: ${{ secrets.RFL_20261209_IMAGE_6 }}
+          IMAGE_7: ${{ secrets.RFL_20261209_IMAGE_7 }}
+          IMAGE_8: ${{ secrets.RFL_20261209_IMAGE_8 }}
+        run: node relay/queue-approved-raffle.cjs
