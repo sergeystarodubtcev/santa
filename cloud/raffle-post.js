@@ -31,17 +31,30 @@ function rafflePostInput(core, body, username) {
 }
 
 function raffleResultsCaption(post, winners) {
-  const body = post.text.trim();
-  const title = body.split(/\r?\n/, 1)[0].trimEnd();
-  const list = winners.map(({ name, number }, i) => `${i + 1}. ${name} №${number}`);
-  return {
-    text: body + '\n\n' + list.join('\n'),
-    captionEntities: [{ type: 'bold', offset: 0, length: title.length }],
-  };
+  const [intro, outro] = post.text.replace(/\r\n/g, '\n').trim().split(/^\{winners\}$/m);
+  const title = intro.split('\n', 1)[0].trimEnd();
+  const captionEntities = title ? [{ type: 'bold', offset: 0, length: title.length }] : [];
+  let text = intro.trimEnd() + (outro === undefined ? '\n' : '');
+  winners.forEach(({ name, number, username }, i) => {
+    text += `\n${i + 1}. ${name} №${number}`;
+    if (username) {
+      text += ' — ';
+      captionEntities.push({ type: 'text_link', offset: text.length, length: username.length + 1, url: 'https://t.me/' + username });
+      text += '@' + username;
+    }
+  });
+  if (outro?.trim()) text += '\n\n' + outro.trim();
+  return { text, captionEntities };
 }
 
 function validateRaffleResultsCaption(core, post, count) {
-  const longest = raffleResultsCaption(post, Array(count).fill({ name: 'А'.repeat(20), number: Number.MAX_SAFE_INTEGER }));
+  const markers = post.text.match(/^(?:\{winners\})\r?$/gm) || [];
+  if (markers.length > 1 || (markers.length && post.text.trimStart().startsWith('{winners}'))) {
+    throw new core.SantaError(400, 'Укажите {winners} отдельной строкой после заголовка один раз');
+  }
+  const longest = raffleResultsCaption(post, Array(count).fill({
+    name: 'А'.repeat(20), number: Number.MAX_SAFE_INTEGER, username: 'a'.repeat(32),
+  }));
   if (longest.text.length > 1024) throw new core.SantaError(400, 'Сократите текст, чтобы в подписи к картинке поместился список победителей');
 }
 
