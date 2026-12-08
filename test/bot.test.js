@@ -465,6 +465,13 @@ test('досье оставляет исходное обращение, быс�
   assert.match(close.out[1].text, /Обращение закрыто/);
   assert.equal(record.status, 'closed');
   assert.equal(msg(db, participant, 'Спасибо!').out.length, 0);
+  const active = msg(db, admin, '✍️ Обращения');
+  assert.match(active.out[0].text, /Активных обращений пока нет/);
+  assert.doesNotMatch(active.out[0].text, /таможенной декларацией/);
+  const archive = click(get(active, 'hh:archive:'));
+  assert.match(archive.out[1].text, /Архив обращений[\s\S]*таможенной декларацией/);
+  assert.match(click(get(archive, 'hh:list:')).out[1].text, /Активных обращений пока нет/);
   const reopened = click('hh:view:' + record.id + ':0');
   assert.match(reopened.out[1].text, /Закрыто[\s\S]*таможенной декларацией[\s\S]*Связался[\s\S]*Спасибо большое/);
+  assert.equal(get(reopened, 'hh:archive:'), 'hh:archive:0');
 });
