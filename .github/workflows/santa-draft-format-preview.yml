@@ -29,23 +29,23 @@ jobs:
             const [bot, chat] = await Promise.all([telegram('getMe', {}), telegram('getChat', { chat_id: '@' + target })]);
             if (bot.username !== 'coffeemaniacs_bot' || chat.type !== 'channel' || chat.username?.toLowerCase() !== target
                 || chat.title?.trim().toLowerCase() !== 'фильтруем гондурас') throw new Error('Draft channel or bot identity could not be verified');
-            const title = '🎄 Итоги розыгрыша Тайного Санты';
+            const title = '🎄 Тайный Санта подвёл итоги розыгрыша!';
             const winners = [
               { name: 'Ирина', number: 28, username: 'irina_example_20261210' },
               { name: 'Дима', number: 123, username: 'dmpr122' },
             ];
-            let caption = title + '\n\n🧪 Тестовый пост\n\nСпасибо всем, кто уже отправил подарки. Вот победители:';
+            let caption = title + '\n\nСпасибо всем, кто этой зимой отправил подарки и порадовал своего получателя.\n';
             const entities = [{ type: 'bold', offset: 0, length: title.length }];
             winners.forEach(({ name, number, username }, i) => {
               caption += '\n' + (i + 1) + '. ' + name + ' №' + number + ' — ';
               entities.push({ type: 'text_link', offset: caption.length, length: username.length + 1, url: 'https://t.me/' + username });
               caption += '@' + username;
             });
-            caption += '\n\nПобедители, нажмите «Проверить результаты», а в боте — «Получить приз». Организаторы свяжутся с вами.'
-              + '\n\nЕсли подарок ещё не отправлен, у вас есть 5 дней — до 15 декабря, 23:59 по Москве.'
-              + '\n\nВсем спасибо за участие!';
+            caption += '\n\nЕсли ваш номерок выиграл, нажми в боте «Проверить результаты». Организаторы свяжутся с тобой и расскажут, как его забрать.'
+              + '\n\nЕсли ты ещё не успел отправить подарок, у тебя есть ещё 5 дней. Дедлайн отправки — 15 декабря в 23:59 по Москве.'
+              + '\n\nВсем спасибо за участие, и ждем всех, кто еще не успел отправить подарок 🎅';
             const sent = await telegram('copyMessage', {
-              chat_id: chat.id, from_chat_id: chat.id, message_id: 40, caption,
+              chat_id: chat.id, from_chat_id: chat.id, message_id: 41, caption,
               caption_entities: entities,
               reply_markup: { inline_keyboard: [[{
                 text: 'Проверить результаты', url: 'https://t.me/' + bot.username + '?start=raffle_results',
