@@ -27,7 +27,19 @@ function rafflePostInput(core, body, username) {
     return { text: label, url: url.href };
   });
   if (results) buttons.push({ text: 'Проверить результаты', url: `https://t.me/${username}?start=raffle_results` });
-  return { channel, text, image, buttons };
+  return { channel, text, image, buttons, ...(results ? { kind: 'results' } : {}) };
+}
+
+const WINNING_NUMBERS_LINE = '\n\nВыигравшие номерки — ';
+
+function raffleResultsCaption(post, numbers) {
+  const suffix = numbers.map((number) => '№' + number).join(', ');
+  return post.text.trimEnd() + WINNING_NUMBERS_LINE + suffix + '.';
+}
+
+function validateRaffleResultsCaption(core, post, count) {
+  const longest = raffleResultsCaption(post, Array(count).fill(Number.MAX_SAFE_INTEGER));
+  if (longest.length > 1024) throw new core.SantaError(400, 'Сократите текст, чтобы в подписи к картинке поместились выигравшие номера');
 }
 
 async function publishRafflePost(fetcher, token, post) {
@@ -73,4 +85,4 @@ async function publishRafflePost(fetcher, token, post) {
   }
 }
 
-module.exports = { rafflePostInput, publishRafflePost };
+module.exports = { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption };

@@ -16,7 +16,7 @@ try { core = require('./core.js'); } catch (e) { core = require('../public/js/co
 
 const { createBot, imgSig } = require('./bot.js');
 const { raffleMembership, raffleSubscriptionFor, raffleJoinedUser } = require('./raffle-membership.js');
-const { rafflePostInput, publishRafflePost } = require('./raffle-post.js');
+const { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption } = require('./raffle-post.js');
 
 const BUCKET = process.env.BUCKET;
 const TG_TOKEN = process.env.TG_BOT_TOKEN || '';
@@ -97,11 +97,13 @@ async function finalizeScheduledRaffle(token, ctx, bot, count) {
     const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
     if (!stored?.etag) throw new core.SantaError(503, 'База розыгрыша недоступна');
     const db = core.ensure(stored.post);
-    if (db.raffle?.draw) return;
+    if (db.raffle?.draw) return db.raffle.draw.winners.map(({ number }) => number);
     const n0 = db.notifications.length;
     core.handle(db, { ...ctx, isAdmin: true }, 'POST', '/api/admin/raffle/draw', { count });
     queueOut(db, bot.pushNotifications(db, db.notifications.slice(n0), null));
-    if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) return;
+    if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) {
+      return db.raffle.draw.winners.map(({ number }) => number);
+    }
   }
   throw new core.SantaError(503, 'База обновляется');
 }
@@ -109,10 +111,18 @@ async function finalizeScheduledRaffle(token, ctx, bot, count) {
 async function claimRafflePost(token, ctx, bot) {
   const current = await readRafflePost(token);
   if (current?.post.status !== 'pending') return null;
-  if (current.post.plannedAt) {
-    if (ctx.now() < current.post.plannedAt) return null;
+  if (current.post.plannedAt && ctx.now() < current.post.plannedAt) return null;
+  let text = current.post.text;
+  if (current.post.kind === 'results' || current.post.plannedAt) {
     try {
-      await finalizeScheduledRaffle(token, ctx, bot, current.post.drawCount);
+      const { kind, plannedAt, drawCount } = current.post;
+      const numbers = plannedAt
+        ? await finalizeScheduledRaffle(token, ctx, bot, drawCount)
+        : (await loadDb(token)).raffle?.draw?.winners.map(({ number }) => number);
+      if (kind === 'results') {
+        if (numbers?.length !== drawCount) throw new core.SantaError(400, 'Число победителей изменилось. Проверьте итоги перед публикацией');
+        text = raffleResultsCaption(current.post, numbers);
+      }
     } catch (e) {
       if (!(e instanceof core.SantaError) || e.status !== 400) throw e;
       const { id, channel, plannedAt } = current.post;
@@ -120,7 +130,7 @@ async function claimRafflePost(token, ctx, bot) {
       return null;
     }
   }
-  const next = { ...current.post, status: 'sending', startedAt: Date.now() };
+  const next = { ...current.post, text, status: 'sending', startedAt: Date.now() };
   return await writeRafflePost(token, current, next) ? next : null;
 }
 
@@ -673,7 +683,12 @@ module.exports.handler = async function handler(event, context) {
         if (scheduled && !raffle.draw && (!Number.isSafeInteger(count) || count < 1 || count > raffle.eligible)) {
           throw new core.SantaError(400, 'Укажите число победителей в пределах числа участников с номерками');
         }
-        if (scheduled) Object.assign(post, { plannedAt: raffle.deadline + 1, drawCount: raffle.draw ? raffle.draw.winners.length : count });
+        if (scheduled && raffle.draw && count && count !== raffle.draw.winners.length) {
+          throw new core.SantaError(400, 'Число победителей в готовых итогах отличается от указанного');
+        }
+        post.drawCount = raffle.draw ? raffle.draw.winners.length : count;
+        validateRaffleResultsCaption(core, post, post.drawCount);
+        if (scheduled) post.plannedAt = raffle.deadline + 1;
       }
       if (!await writeRafflePost(token, current, post)) throw new core.SantaError(409, 'Дождитесь статуса предыдущей публикации');
       if (!TG_RELAY_SECRET) {
