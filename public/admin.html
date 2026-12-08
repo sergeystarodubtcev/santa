@@ -48,6 +48,16 @@
             <span class="status assigned" data-raffle-status>Загрузка</span>
           </div>
           <p class="form-err" data-raffle-error role="alert"></p>
+          <section class="card raffle-card" aria-labelledby="raffle-auto-title">
+            <h2 id="raffle-auto-title">Автоматический розыгрыш</h2>
+            <p class="muted" data-raffle-channel-status role="status">Загружаем настройки…</p>
+            <p class="muted" data-raffle-schedule-details hidden></p>
+            <form class="form raffle-channel-form" data-raffle-reschedule hidden>
+              <label>Дата и время по Москве <input type="datetime-local" name="plannedAt" required></label>
+              <div class="actions"><button type="submit" class="btn btn-primary btn-sm">Сохранить время</button></div>
+              <p data-raffle-reschedule-feedback role="status"></p>
+            </form>
+          </section>
           <section class="card raffle-card">
             <h2>Объявление о розыгрыше</h2>
             <p class="muted" data-raffle-announcement></p>
@@ -66,14 +76,14 @@
               <div class="form" data-raffle-channel-buttons></div>
               <p class="muted" data-raffle-channel-results hidden>Бот добавит выигравшие номерки в текст и кнопку «Проверить результаты» под постом.</p>
               <div class="form" data-raffle-channel-schedule hidden>
-                <label class="check"><input type="checkbox" name="schedule"> Подвести итоги и опубликовать пост 10 декабря в 23:59 МСК</label>
+                <label class="check"><input type="checkbox" name="schedule"> Подвести итоги и опубликовать пост автоматически</label>
+                <label data-raffle-channel-time hidden>Дата и время по Москве <input type="datetime-local" name="plannedAt"></label>
                 <label data-raffle-channel-count hidden>Сколько победителей выбрать <input type="number" name="drawCount" min="1" step="1"></label>
               </div>
               <div class="actions">
                 <button type="button" class="btn btn-ghost btn-sm" data-raffle-channel-add>Добавить кнопку</button>
                 <button type="submit" class="btn btn-primary btn-sm">Опубликовать</button>
               </div>
-              <p data-raffle-channel-status role="status"></p>
               <p class="form-err" data-raffle-channel-error role="alert"></p>
             </form>
           </section>
@@ -362,6 +372,6 @@
   <script src="js/core.js?v=20261208b"></script>
   <script src="js/api.js?v=20261130a"></script>
   <script src="js/fx.js?v=20261116f"></script>
-  <script src="js/admin.js?v=20261208b"></script>
+  <script src="js/admin.js?v=20261209a"></script>
 </body>
 </html>

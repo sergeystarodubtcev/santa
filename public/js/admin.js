@@ -89,6 +89,11 @@
   const channelRemoveImage = $('[data-raffle-channel-remove-image]');
   const channelError = $('[data-raffle-channel-error]');
   const channelStatus = $('[data-raffle-channel-status]');
+  const scheduleDetails = $('[data-raffle-schedule-details]');
+  const rescheduleForm = $('[data-raffle-reschedule]');
+  const rescheduleTime = rescheduleForm.elements.plannedAt;
+  const rescheduleFeedback = $('[data-raffle-reschedule-feedback]');
+  const rescheduleSubmit = $('button[type="submit"]', rescheduleForm);
   const channelSubmit = $('button[type="submit"]', channelForm);
   const channelPath = '/api/admin/raffle/channel-post';
   let channelImage = '';
@@ -97,16 +102,38 @@
   let channelPending = false;
   let channelTimer;
   let channelDrawFinished = false;
+  let scheduledPost;
+  let rescheduling = false;
+  let earliestRaffleAt;
+  let channelStatusRequest = 0;
+  const moscowInput = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  });
+  const moscowLabel = new Intl.DateTimeFormat('ru-RU', {
+    timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+  const timeForInput = (at) => moscowInput.format(at).replace(' ', 'T');
+  const labelForTime = (at) => moscowLabel.format(at) + ' МСК';
+  const readMoscowTime = (input) => Date.parse(input.value + ':00+03:00');
   const channelButtonLimit = () => channelForm.elements.kind.value === 'results' ? 9 : 10;
 
   function updateChannelSchedule() {
     const results = channelForm.elements.kind.value === 'results';
-    const countNeeded = results && channelForm.elements.schedule.checked && !channelDrawFinished;
+    const scheduled = results && channelForm.elements.schedule.checked;
+    const countNeeded = scheduled && !channelDrawFinished;
     $('[data-raffle-channel-schedule]').hidden = !results;
     $('[data-raffle-channel-count]').hidden = !countNeeded;
     channelForm.elements.drawCount.disabled = !countNeeded;
     channelForm.elements.drawCount.required = countNeeded;
-    channelSubmit.textContent = results && channelForm.elements.schedule.checked ? 'Запланировать публикацию' : 'Опубликовать';
+    $('[data-raffle-channel-time]').hidden = !scheduled;
+    const time = channelForm.elements.plannedAt;
+    time.disabled = !scheduled;
+    time.required = scheduled;
+    if (earliestRaffleAt) {
+      time.min = rescheduleTime.min = timeForInput(earliestRaffleAt);
+      if (!time.value) time.value = time.min;
+    }
+    channelSubmit.textContent = scheduled ? 'Запланировать публикацию' : 'Опубликовать';
   }
 
   function updateChannelButtons() {
@@ -199,10 +226,21 @@
   function renderChannelStatus(post) {
     clearTimeout(channelTimer);
     channelPending = post?.status === 'pending' || post?.status === 'sending';
+    const editable = post?.status === 'pending' && post.plannedAt > Date.now();
+    if (editable && (scheduledPost?.id !== post.id || scheduledPost?.plannedAt !== post.plannedAt)) {
+      rescheduleTime.value = timeForInput(post.plannedAt);
+    }
+    scheduledPost = editable ? post : null;
+    rescheduleForm.hidden = !editable;
+    rescheduleSubmit.disabled = rescheduling;
+    scheduleDetails.hidden = !post?.plannedAt;
+    scheduleDetails.textContent = post?.plannedAt
+      ? [labelForTime(post.plannedAt), post.channel, post.drawCount && 'Победителей: ' + post.drawCount].filter(Boolean).join(' · ')
+      : '';
     updateChannelSubmit();
     if (post && !channelForm.elements.channel.value) channelForm.elements.channel.value = post.channel;
-    channelStatus.textContent = ({ pending: post?.plannedAt && post.plannedAt > Date.now() ? 'Подведение итогов и публикация запланированы на 10 декабря в 23:59 МСК.' : 'Ждём, пока бот заберёт публикацию.', sending: 'Бот отправляет публикацию в канал.',
-      failed: 'Публикация не удалась. ', unknown: '', published: 'Объявление опубликовано. ' })[post?.status] || '';
+    channelStatus.textContent = ({ pending: editable ? 'Бот проведёт розыгрыш и опубликует итоги по расписанию.' : 'Ждём, пока бот заберёт публикацию.', sending: 'Бот готовит и отправляет публикацию.',
+      failed: 'Публикация не удалась. ', unknown: '', published: 'Пост опубликован. ' })[post?.status] ?? 'Подготовьте пост с итогами, чтобы назначить время розыгрыша.';
     if (post?.error) channelStatus.append(document.createTextNode(post.error));
     if (post?.status === 'published' && post.url) {
       const link = document.createElement('a');
@@ -212,24 +250,45 @@
       link.textContent = 'Открыть публикацию';
       channelStatus.append(link);
     }
-    if (channelPending && !channelForm.hidden && !raffle.hidden) {
+    if (channelPending && !raffle.hidden) {
       const delay = Math.min(60000, Math.max(5000, (post?.plannedAt || 0) - Date.now()));
       channelTimer = setTimeout(loadChannelStatus, delay);
     }
   }
   async function loadChannelStatus() {
+    const request = ++channelStatusRequest;
     try {
       const { post } = await Api.get(channelPath, A);
-      renderChannelStatus(post);
+      if (request === channelStatusRequest) renderChannelStatus(post);
     } catch {
+      if (request !== channelStatusRequest) return;
       channelStatus.textContent = 'Статус публикации пока недоступен.';
-      if (channelPending && !channelForm.hidden && !raffle.hidden) channelTimer = setTimeout(loadChannelStatus, 8000);
+      if (channelPending && !raffle.hidden) channelTimer = setTimeout(loadChannelStatus, 8000);
     }
   }
+  rescheduleForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!scheduledPost || rescheduling) return;
+    const { id, plannedAt: previousPlannedAt } = scheduledPost;
+    rescheduling = rescheduleSubmit.disabled = true;
+    rescheduleFeedback.textContent = '';
+    try {
+      const { post } = await Api.post(channelPath, {
+        action: 'reschedule', id, previousPlannedAt, plannedAt: readMoscowTime(rescheduleTime),
+      }, A);
+      ++channelStatusRequest;
+      renderChannelStatus(post);
+      rescheduleFeedback.textContent = 'Сохранено в расписании.';
+    } catch (e) {
+      rescheduleFeedback.textContent = e.message;
+      await loadChannelStatus();
+    } finally {
+      rescheduling = rescheduleSubmit.disabled = false;
+    }
+  });
   channelToggle.addEventListener('click', () => {
     channelForm.hidden = !channelForm.hidden;
     channelToggle.setAttribute('aria-expanded', String(!channelForm.hidden));
-    clearTimeout(channelTimer);
     if (!channelForm.hidden) {
       channelForm.elements.channel.focus();
       loadChannelStatus();
@@ -255,7 +314,9 @@
       const { post } = await Api.post(channelPath, {
         kind: channelForm.elements.kind.value, channel: channelForm.elements.channel.value, text, image: channelImage, buttons,
         schedule: channelForm.elements.schedule.checked, drawCount: channelForm.elements.drawCount.value,
+        plannedAt: channelForm.elements.plannedAt.disabled ? undefined : readMoscowTime(channelForm.elements.plannedAt),
       }, A);
+      ++channelStatusRequest;
       renderChannelStatus(post);
     } catch (e) {
       channelError.textContent = e.message;
@@ -268,6 +329,7 @@
 
   function renderRaffle(r) {
     channelDrawFinished = !!r.draw;
+    earliestRaffleAt = r.deadline ? r.deadline + 1 : undefined;
     updateChannelSchedule();
     const status = $('[data-raffle-status]');
     status.className = 'status ' + (r.draw ? 'received' : 'assigned');
@@ -279,7 +341,7 @@
     $('[data-raffle-announcement]').textContent = r.announcement
       ? `Поставлено в рассылку: объявлений — ${r.announcement.users}.`
       : r.draw ? 'Розыгрыш завершён.' : 'Участники получат одно объявление с условиями, каналами организаторов и кнопкой участия.';
-    $('[data-raffle-deadline]').textContent = r.deadline ? 'Отправки учитываются до розыгрыша. Розыгрыш — ' + r.resultsDay + '.' : '';
+    $('[data-raffle-deadline]').textContent = earliestRaffleAt ? 'Отправки для розыгрыша учитываются до ' + labelForTime(earliestRaffleAt) + '.' : '';
     $('[data-raffle-waves]').innerHTML = (state.waves || []).map((w) =>
       `<li><span>Волна ${w.n}</span><b>${Number((r.byRound || {})[w.n] || 0)}</b></li>`).join('');
     $('[data-raffle-heading]').textContent = r.draw ? 'Победители' : 'Провести розыгрыш';
@@ -307,8 +369,10 @@
 
   async function loadRaffle() {
     $('[data-raffle-error]').textContent = '';
-    if (!channelForm.hidden) loadChannelStatus();
-    try { renderRaffle(await Api.get('/api/admin/raffle', A)); }
+    try {
+      const [data] = await Promise.all([Api.get('/api/admin/raffle', A), loadChannelStatus()]);
+      renderRaffle(data);
+    }
     catch (e) { $('[data-raffle-error]').textContent = e.message; }
   }
 
