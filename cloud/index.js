@@ -87,14 +87,39 @@ const writeRafflePost = (token, current, next) => s3('PUT', RAFFLE_POST_KEY, tok
 const rafflePostExpired = (post) => post.status === 'sending' && Date.now() - post.startedAt > 180000;
 function rafflePostStatus(post) {
   if (!post) return null;
-  const { id, channel, status, url, error } = post;
+  const { id, channel, status, url, error, plannedAt } = post;
   if (rafflePostExpired(post)) return { id, channel, status: 'unknown', error: 'Доставка не подтверждена. Проверьте канал перед повторной публикацией.' };
-  return { id, channel, status, url, error };
+  return { id, channel, status, url, error, plannedAt };
 }
 
-async function claimRafflePost(token) {
+async function finalizeScheduledRaffle(token, ctx, bot, count) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
+    if (!stored?.etag) throw new core.SantaError(503, 'База розыгрыша недоступна');
+    const db = core.ensure(stored.post);
+    if (db.raffle?.draw) return;
+    const n0 = db.notifications.length;
+    core.handle(db, { ...ctx, isAdmin: true }, 'POST', '/api/admin/raffle/draw', { count });
+    queueOut(db, bot.pushNotifications(db, db.notifications.slice(n0), null));
+    if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) return;
+  }
+  throw new core.SantaError(503, 'База обновляется');
+}
+
+async function claimRafflePost(token, ctx, bot) {
   const current = await readRafflePost(token);
   if (current?.post.status !== 'pending') return null;
+  if (current.post.plannedAt) {
+    if (ctx.now() < current.post.plannedAt) return null;
+    try {
+      await finalizeScheduledRaffle(token, ctx, bot, current.post.drawCount);
+    } catch (e) {
+      if (!(e instanceof core.SantaError) || e.status !== 400) throw e;
+      const { id, channel, plannedAt } = current.post;
+      await writeRafflePost(token, current, { id, channel, plannedAt, status: 'failed', error: e.message });
+      return null;
+    }
+  }
   const next = { ...current.post, status: 'sending', startedAt: Date.now() };
   return await writeRafflePost(token, current, next) ? next : null;
 }
@@ -267,6 +292,20 @@ async function applyRaffleSync(token, ctx, bot, body) {
     }
   }
   throw new core.SantaError(409, 'База обновляется. Повторите проверку розыгрыша.');
+}
+
+async function relayRafflePrize(token, ctx, bot, update) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
+    if (!stored?.etag) throw new core.SantaError(503, 'База розыгрыша недоступна');
+    const db = core.ensure(stored.post);
+    const n0 = db.notifications.length;
+    const result = bot.handleUpdate(db, ctx, update);
+    if (db.notifications.length === n0) return { out: result.out };
+    queueOut(db, bot.pushNotifications(db, db.notifications.slice(n0), result.actingUid));
+    if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) return { out: result.out };
+  }
+  throw new core.SantaError(503, 'База обновляется');
 }
 
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
@@ -579,7 +618,7 @@ module.exports.handler = async function handler(event, context) {
         await finishRafflePost(token, body.id, body);
         return reply(200, { ok: true });
       }
-      return reply(200, { post: await claimRafflePost(token) });
+      return reply(200, { post: await claimRafflePost(token, makeCtx(auth, null), bot) });
     }
 
     if (path === '/api/tg/raffle-sync' && method === 'POST') {
@@ -591,7 +630,13 @@ module.exports.handler = async function handler(event, context) {
 
     if (path === '/api/tg/relay' || path === '/api/tg/outbox') {
       if (!bot || !TG_RELAY_SECRET || header(event, 'x-relay-secret') !== TG_RELAY_SECRET) return reply(403, { error: 'forbidden' });
+      if (path === '/api/tg/relay' && body.update?.callback_query?.data === 'raffle:prize') {
+        return reply(200, await relayRafflePrize(token, makeCtx(auth, null), bot, body.update));
+      }
       const db = await loadDb(token);
+      if (path === '/api/tg/relay' && /^\/start(?:@\w+)?\s+raffle_results\s*$/.test(body.update?.message?.text?.trim() || '')) {
+        return reply(200, { out: bot.handleUpdate(db, makeCtx(auth, null), body.update).out });
+      }
       let out = [];
       if (path === '/api/tg/relay' && body.update) {
         const n0 = db.notifications.length;
@@ -618,10 +663,21 @@ module.exports.handler = async function handler(event, context) {
       if (['pending', 'sending'].includes(rafflePostStatus(current?.post)?.status)) {
         throw new core.SantaError(409, 'Дождитесь статуса предыдущей публикации');
       }
+      const scheduled = body.kind === 'results' && body.schedule === true;
       const post = { ...rafflePostInput(core, body, TG_USERNAME), id: crypto.randomUUID(), status: 'pending' };
+      if (body.kind === 'results') {
+        const raffle = core.handle(await loadDb(token), ctx, 'GET', '/api/admin/raffle').data;
+        if (!scheduled && !raffle.draw) throw new core.SantaError(409, 'Сначала проведите розыгрыш или запланируйте подведение итогов');
+        if (scheduled && !TG_RELAY_SECRET) throw new core.SantaError(503, 'Публикация по расписанию требует ретранслятор Telegram');
+        const count = Number(body.drawCount);
+        if (scheduled && !raffle.draw && (!Number.isSafeInteger(count) || count < 1 || count > raffle.eligible)) {
+          throw new core.SantaError(400, 'Укажите число победителей в пределах числа участников с номерками');
+        }
+        if (scheduled) Object.assign(post, { plannedAt: raffle.deadline + 1, drawCount: raffle.draw ? raffle.draw.winners.length : count });
+      }
       if (!await writeRafflePost(token, current, post)) throw new core.SantaError(409, 'Дождитесь статуса предыдущей публикации');
       if (!TG_RELAY_SECRET) {
-        const claimed = await claimRafflePost(token);
+        const claimed = await claimRafflePost(token, ctx, bot);
         if (claimed) await finishRafflePost(token, claimed.id, await publishRafflePost(fetch, TG_TOKEN, claimed));
         return reply(200, { post: rafflePostStatus((await readRafflePost(token))?.post) });
       }

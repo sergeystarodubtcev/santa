@@ -7,11 +7,13 @@ function rafflePostInput(core, body, username) {
     throw new SantaError(400, 'Укажите @имя, ссылку t.me или ID Telegram-канала');
   }
   const image = body.image ? core.parsePhoto(body.image) : null;
+  const results = body.kind === 'results';
+  if (results && !image) throw new SantaError(400, 'Добавьте картинку к итогам розыгрыша');
   const text = String(body.text || '');
   const limit = image ? 1024 : 4096;
   if (!text.trim() || text.length > limit) throw new SantaError(400, `Текст объявления должен содержать от 1 до ${limit} символов`);
 
-  if (!Array.isArray(body.buttons) || body.buttons.length > 10) throw new SantaError(400, 'Можно добавить до 10 кнопок');
+  if (!Array.isArray(body.buttons) || body.buttons.length > (results ? 9 : 10)) throw new SantaError(400, 'В публикации может быть до 10 кнопок');
   const buttons = body.buttons.map((button) => {
     const label = String(button?.label || '').trim();
     if (!label || label.length > 64) throw new SantaError(400, 'Введите подпись каждой кнопки (до 64 символов)');
@@ -24,6 +26,7 @@ function rafflePostInput(core, body, username) {
     }
     return { text: label, url: url.href };
   });
+  if (results) buttons.push({ text: 'Проверить результаты', url: `https://t.me/${username}?start=raffle_results` });
   return { channel, text, image, buttons };
 }
 

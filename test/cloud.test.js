@@ -164,6 +164,56 @@ test('режим ретранслятора: апдейты через /api/tg/r
   assert.equal(askMsg.reply_markup.inline_keyboard[0][0].callback_data, 'form');
   const st = (await h({ httpMethod: 'GET', url: '/api/admin/state', headers: { Authorization: 'Bearer ' + admin }, body: '', isBase64Encoded: false }, ctx));
   assert.match(JSON.parse(st.body).broadcasts[0].text, /Будете участвовать/, 'рассылка видна в «Отправленных»');
+
+  const dbKey = '/santa-test/data/db.json';
+  const previousDb = store.get(dbKey);
+  const realNow = Date.now;
+  const deadline = Date.parse('2026-12-10T23:59:00+03:00');
+  try {
+    Date.now = () => deadline - 60000;
+    const data = JSON.parse(previousDb);
+    const winner = data.users.find((u) => u.tgChatId === 88);
+    winner.name = 'Анна Фамилия';
+    Object.assign(data.waves.find((w) => w.n === 1), { confirmedAt: deadline - 120000 });
+    data.pairs.push({ santaId: winner.id, recipientId: 'recipient', round: 1, status: 'sent', sentAt: deadline - 120000 });
+    data.raffle = { entries: { [winner.id]: true }, tickets: [{ uid: winner.id, round: 1, number: 42 }], draw: null };
+    data.tgAdmins = [4242];
+    store.set(dbKey, JSON.stringify(data));
+    const plannedAuth = { Authorization: 'Bearer ' + (await post('/api/admin/login', { password: 'adminpw' })).data.token };
+    const resultsDraft = { ...draft, kind: 'results', buttons: [], text: 'Итоги с картинкой' };
+    const open = (id) => post('/api/tg/relay', { update: { message: { chat: { id, type: 'private' }, from: { id }, text: '/start raffle_results' } } }, relay);
+    assert.match((await open(88)).data.out[0].text, /ещё не готовы/);
+    assert.equal((await post(editor, resultsDraft, plannedAuth)).status, 409);
+    assert.equal((await post(editor, { ...resultsDraft, schedule: true, drawCount: 2 }, plannedAuth)).status, 400);
+    assert.equal((await post(editor, { ...resultsDraft, schedule: true, drawCount: 1 }, plannedAuth)).data.post.plannedAt, deadline);
+    assert.equal((await post(worker, {}, relay)).data.post, null);
+
+    Date.now = () => deadline;
+    const due = await Promise.all([post(worker, {}, relay), post(worker, {}, relay)]);
+    const scheduledPosts = due.map((r) => r.data.post).filter(Boolean);
+    assert.equal(scheduledPosts.length, 1);
+    assert.deepEqual(scheduledPosts[0].buttons, [{ text: 'Проверить результаты', url: 'https://t.me/kofesanta_bot?start=raffle_results' }]);
+    assert.equal(scheduledPosts[0].image.type, 'image/png');
+    await post('/api/tg/outbox', {}, relay);
+    const guest = (await open(90)).data.out;
+    assert.deepEqual(guest.map((message) => message.text), ['🎁 <b>Победители розыгрыша</b>\n№42 — Анна']);
+    const winnerMessages = (await open(88)).data.out;
+    assert.equal(winnerMessages[0].text, guest[0].text);
+    assert.equal(winnerMessages[1].reply_markup.inline_keyboard[0][0].callback_data, 'raffle:prize');
+    const prize = (id) => post('/api/tg/relay', { update: { callback_query: {
+      id: 'prize', from: { id }, data: 'raffle:prize', message: { message_id: 515, chat: { id, type: 'private' } },
+    } } }, relay);
+    assert.match((await prize(90)).data.out[0].text, /доступна победителям/);
+    const requests = await Promise.all([prize(88), prize(88)]);
+    assert.ok(requests.some((r) => /Заявка отправлена/.test(r.data.out[0].text)));
+    assert.ok(requests.some((r) => /уже получили/.test(r.data.out[0].text)));
+    const queued = (await post('/api/tg/outbox', {}, relay)).data.out;
+    assert.equal(queued.filter((message) => message.chat_id === 4242 && /№42/.test(message.text)).length, 1);
+    assert.equal((await open(88)).data.out[1].reply_markup, undefined);
+  } finally {
+    Date.now = realNow;
+    store.set(dbKey, previousDb);
+  }
   global.fetch = s3fetch;
   delete process.env.TG_RELAY_SECRET;
 });

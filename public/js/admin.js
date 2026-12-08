@@ -96,6 +96,32 @@
   let channelPublishing = false;
   let channelPending = false;
   let channelTimer;
+  let channelDrawFinished = false;
+  const channelButtonLimit = () => channelForm.elements.kind.value === 'results' ? 9 : 10;
+
+  function updateChannelSchedule() {
+    const results = channelForm.elements.kind.value === 'results';
+    const countNeeded = results && channelForm.elements.schedule.checked && !channelDrawFinished;
+    $('[data-raffle-channel-schedule]').hidden = !results;
+    $('[data-raffle-channel-count]').hidden = !countNeeded;
+    channelForm.elements.drawCount.disabled = !countNeeded;
+    channelForm.elements.drawCount.required = countNeeded;
+    channelSubmit.textContent = results && channelForm.elements.schedule.checked ? 'Запланировать публикацию' : 'Опубликовать';
+  }
+
+  function updateChannelButtons() {
+    const results = channelForm.elements.kind.value === 'results';
+    const rows = Array.from(channelButtons.children);
+    for (const row of rows) {
+      const participationButton = $('[name="buttonKind"]', row).value === 'start';
+      row.hidden = results && participationButton;
+      for (const field of row.querySelectorAll('input, select, button')) field.disabled = row.hidden;
+      $('[name="buttonUrl"]', row).disabled = row.hidden || participationButton;
+    }
+    $('[data-raffle-channel-results]').hidden = !results;
+    channelAdd.disabled = rows.filter((row) => !row.hidden).length >= channelButtonLimit();
+    updateChannelSchedule();
+  }
 
   function addChannelButton(kind, label = '') {
     const row = document.createElement('fieldset');
@@ -115,6 +141,7 @@
       link.required = type.value === 'link';
       link.disabled = !link.required;
       $('[data-channel-link]', row).hidden = !link.required;
+      updateChannelButtons();
     };
     type.addEventListener('change', update);
     $('[data-channel-up]', row).addEventListener('click', () => {
@@ -122,15 +149,16 @@
     });
     $('[data-channel-remove]', row).addEventListener('click', () => {
       row.remove();
-      channelAdd.disabled = false;
+      updateChannelButtons();
       channelAdd.focus();
     });
     channelButtons.append(row);
-    channelAdd.disabled = channelButtons.children.length >= 10;
     update();
     return $('[name="buttonLabel"]', row);
   }
   addChannelButton('start', '🎁 Участвовать в розыгрыше');
+  channelForm.elements.kind.addEventListener('change', updateChannelButtons);
+  channelForm.elements.schedule.addEventListener('change', updateChannelSchedule);
   channelAdd.addEventListener('click', () => addChannelButton('link').focus());
 
   function updateChannelSubmit() {
@@ -173,7 +201,7 @@
     channelPending = post?.status === 'pending' || post?.status === 'sending';
     updateChannelSubmit();
     if (post && !channelForm.elements.channel.value) channelForm.elements.channel.value = post.channel;
-    channelStatus.textContent = ({ pending: 'Ждём, пока бот заберёт публикацию.', sending: 'Бот отправляет объявление в канал.',
+    channelStatus.textContent = ({ pending: post?.plannedAt && post.plannedAt > Date.now() ? 'Подведение итогов и публикация запланированы на 10 декабря в 23:59 МСК.' : 'Ждём, пока бот заберёт публикацию.', sending: 'Бот отправляет публикацию в канал.',
       failed: 'Публикация не удалась. ', unknown: '', published: 'Объявление опубликовано. ' })[post?.status] || '';
     if (post?.error) channelStatus.append(document.createTextNode(post.error));
     if (post?.status === 'published' && post.url) {
@@ -184,7 +212,10 @@
       link.textContent = 'Открыть публикацию';
       channelStatus.append(link);
     }
-    if (channelPending && !channelForm.hidden && !raffle.hidden) channelTimer = setTimeout(loadChannelStatus, 5000);
+    if (channelPending && !channelForm.hidden && !raffle.hidden) {
+      const delay = Math.min(60000, Math.max(5000, (post?.plannedAt || 0) - Date.now()));
+      channelTimer = setTimeout(loadChannelStatus, delay);
+    }
   }
   async function loadChannelStatus() {
     try {
@@ -213,7 +244,7 @@
       channelError.textContent = 'Для объявления с картинкой сократите текст до 1024 символов.';
       return;
     }
-    const buttons = Array.from(channelButtons.children, (row) => ({
+    const buttons = Array.from(channelButtons.children).filter((row) => !row.hidden).map((row) => ({
       label: $('[name="buttonLabel"]', row).value,
       kind: $('[name="buttonKind"]', row).value,
       url: $('[name="buttonUrl"]', row).value,
@@ -221,7 +252,10 @@
     channelPublishing = true;
     updateChannelSubmit();
     try {
-      const { post } = await Api.post(channelPath, { channel: channelForm.elements.channel.value, text, image: channelImage, buttons }, A);
+      const { post } = await Api.post(channelPath, {
+        kind: channelForm.elements.kind.value, channel: channelForm.elements.channel.value, text, image: channelImage, buttons,
+        schedule: channelForm.elements.schedule.checked, drawCount: channelForm.elements.drawCount.value,
+      }, A);
       renderChannelStatus(post);
     } catch (e) {
       channelError.textContent = e.message;
@@ -233,6 +267,8 @@
   });
 
   function renderRaffle(r) {
+    channelDrawFinished = !!r.draw;
+    updateChannelSchedule();
     const status = $('[data-raffle-status]');
     status.className = 'status ' + (r.draw ? 'received' : 'assigned');
     status.textContent = r.draw ? 'Завершён' : (r.eligible ? 'Готов к проведению' : 'Ждём отправок');
@@ -251,7 +287,7 @@
       : !r.eligible ? 'Розыгрыш станет доступен, когда появятся участники с номерками.'
         : 'Можно выбрать до ' + r.eligible + '. Каждый участник может выиграть один раз.';
     $('[data-raffle-results]').innerHTML = r.draw
-      ? `<ol class="raffle-winners">${r.draw.winners.map((w) => `<li><b>${esc(w.nick)}</b><span>№${Number(w.number)} · волна ${Number(w.round)}</span></li>`).join('')}</ol>` : '';
+      ? `<ol class="raffle-winners">${r.draw.winners.map((w) => `<li><b>${esc(w.nick)}</b><span>№${Number(w.number)} · волна ${Number(w.round)}${w.prizeRequested ? ' · Запросил приз' : ''}</span></li>`).join('')}</ol>` : '';
     const participants = r.participants || [];
     const winnerNumbers = new Set(r.draw ? r.draw.winners.map((w) => w.number) : []);
     $('[data-raffle-roster-empty]').hidden = !!participants.length;
