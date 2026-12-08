@@ -193,6 +193,11 @@ test('режим ретранслятора: апдейты через /api/tg/r
     assert.equal((await post(editor, { ...resultsDraft, text: 'а'.repeat(1000), schedule: true, drawCount: 2 }, plannedAuth)).status, 400);
     const planned = (await post(editor, { ...resultsDraft, schedule: true, drawCount: 2, plannedAt: deadline }, plannedAuth)).data.post;
     assert.equal(planned.plannedAt, deadline);
+    const newCaption = '🎄 Итоги с картинкой\n\nВот победители:\n{winners}\n\nВсем спасибо за участие!';
+    const edit = { action: 'edit-caption', id: planned.id, previousPlannedAt: deadline, text: newCaption };
+    assert.equal((await post(editor, edit)).status, 401);
+    assert.equal((await post(editor, { ...edit, text: '{winners}\nЗаголовок' }, plannedAuth)).status, 400);
+    assert.deepEqual((await post(editor, edit, plannedAuth)).data.post, planned);
     const reschedule = { action: 'reschedule', id: planned.id, previousPlannedAt: deadline, plannedAt: deadline + 60000 };
     assert.equal((await post(editor, reschedule)).status, 401);
     assert.equal((await post(editor, { ...reschedule, plannedAt: deadline - 60000 }, plannedAuth)).status, 400);
@@ -213,8 +218,16 @@ test('режим ретранслятора: апдейты через /api/tg/r
     assert.equal(scheduledPosts.length, 1);
     assert.deepEqual(scheduledPosts[0].buttons, [{ text: 'Проверить результаты', url: 'https://t.me/kofesanta_bot?start=raffle_results' }]);
     assert.equal(scheduledPosts[0].image.type, 'image/png');
-    assert.match(scheduledPosts[0].text, /^🎄 Итоги с картинкой\n\nСпасибо за участие!\n\n1\. (?:Анна №42\n2\. Иван №57|Иван №57\n2\. Анна №42)$/);
-    assert.deepEqual(scheduledPosts[0].captionEntities, [{ type: 'bold', offset: 0, length: '🎄 Итоги с картинкой'.length }]);
+    const caption = scheduledPosts[0].text;
+    assert.match(caption, /^🎄 Итоги с картинкой\n\nВот победители:\n1\. (?:Анна №42 — @cloud_user2\n2\. Иван №57 — @cloud_user1|Иван №57 — @cloud_user1\n2\. Анна №42 — @cloud_user2)\n\nВсем спасибо за участие!$/);
+    const [bold, ...links] = scheduledPosts[0].captionEntities;
+    assert.deepEqual(bold, { type: 'bold', offset: 0, length: '🎄 Итоги с картинкой'.length });
+    assert.equal(links.length, 2);
+    for (const link of links) {
+      assert.equal(link.type, 'text_link');
+      const handle = caption.slice(link.offset, link.offset + link.length);
+      assert.equal(link.url, 'https://t.me/' + handle.slice(1));
+    }
     const { publishRafflePost } = require('../cloud/raffle-post.js');
     let photoRequest;
     await publishRafflePost(async (requestUrl, request) => {

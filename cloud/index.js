@@ -103,17 +103,27 @@ function raffleScheduleTime(value, earliest, now) {
   return plannedAt;
 }
 
+function rafflePostWinners(db) {
+  const results = core.rafflePublicResults(db);
+  return results?.winners.map((winner, i) => {
+    const uid = db.raffle.draw.winners[i].uid;
+    const handle = db.users.find((user) => user.id === uid)?.tg;
+    const username = /^[a-z0-9_]{4,32}$/i.test(handle || '') && !/^tg\d+$/i.test(handle) ? handle : undefined;
+    return { ...winner, username };
+  });
+}
+
 async function finalizeScheduledRaffle(token, ctx, bot, count) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
     if (!stored?.etag) throw new core.SantaError(503, 'База розыгрыша недоступна');
     const db = core.ensure(stored.post);
-    if (db.raffle?.draw) return core.rafflePublicResults(db).winners;
+    if (db.raffle?.draw) return rafflePostWinners(db);
     const n0 = db.notifications.length;
     core.handle(db, { ...ctx, isAdmin: true }, 'POST', '/api/admin/raffle/draw', { count });
     queueOut(db, bot.pushNotifications(db, db.notifications.slice(n0), null));
     if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) {
-      return core.rafflePublicResults(db).winners;
+      return rafflePostWinners(db);
     }
   }
   throw new core.SantaError(503, 'База обновляется');
@@ -130,10 +140,11 @@ async function claimRafflePost(token, ctx, bot) {
       const { kind, plannedAt, drawCount } = current.post;
       const winners = plannedAt
         ? await finalizeScheduledRaffle(token, ctx, bot, drawCount)
-        : core.rafflePublicResults(await loadDb(token))?.winners;
+        : rafflePostWinners(await loadDb(token));
       if (kind === 'results') {
         if (winners?.length !== drawCount) throw new core.SantaError(400, 'Число победителей изменилось. Проверьте итоги перед публикацией');
         Object.assign(next, raffleResultsCaption(current.post, winners));
+        if (next.text.length > 1024) throw new core.SantaError(400, 'Список победителей не помещается в подпись к картинке');
       }
     } catch (e) {
       if (e instanceof core.SantaError && e.status === 400) {
@@ -688,17 +699,29 @@ module.exports.handler = async function handler(event, context) {
       if (method === 'GET') return reply(200, { post: rafflePostStatus(current?.post) });
       if (method !== 'POST') return reply(405, { error: 'Метод не поддерживается' });
       if (!bot) throw new core.SantaError(503, 'Telegram-бот не настроен');
-      if (body.action === 'reschedule') {
+      if (['reschedule', 'edit-caption'].includes(body.action)) {
         const post = current?.post;
         const now = ctx.now();
         if (!post || post.id !== body.id || post.plannedAt !== body.previousPlannedAt
             || post.status !== 'pending' || !post.plannedAt || post.plannedAt <= now) {
           throw new core.SantaError(409, 'Публикация уже взята в работу или заменена. Обновите настройки');
         }
-        const raffle = core.handle(await loadDb(token), ctx, 'GET', '/api/admin/raffle').data;
-        const plannedAt = raffleScheduleTime(body.plannedAt, raffle.deadline + 1, ctx.now());
-        const next = { ...post, plannedAt };
+        const next = { ...post };
+        if (body.action === 'edit-caption') {
+          if (post.kind !== 'results' || typeof body.text !== 'string' || !body.text.trim() || body.text.length > 1024) {
+            throw new core.SantaError(400, 'Введите текст итогов до 1024 символов');
+          }
+          next.text = body.text;
+          validateRaffleResultsCaption(core, next, next.drawCount);
+        } else {
+          const raffle = core.handle(await loadDb(token), ctx, 'GET', '/api/admin/raffle').data;
+          next.plannedAt = raffleScheduleTime(body.plannedAt, raffle.deadline + 1, ctx.now());
+        }
         if (!await writeRafflePost(token, current, next)) throw new core.SantaError(409, 'Расписание изменилось. Обновите настройки');
+        if (body.action === 'edit-caption') {
+          const saved = (await readRafflePost(token))?.post;
+          if (saved?.id !== next.id || saved.text !== next.text) throw new core.SantaError(409, 'Не удалось подтвердить сохранение текста');
+        }
         return reply(200, { post: rafflePostStatus(next) });
       }
       if (['pending', 'sending'].includes(rafflePostStatus(current?.post)?.status)) {
