@@ -324,7 +324,7 @@ test('снятие с одной волны сохраняет пары и ан�
   assert.equal(db.participations[ids[0]].moderation, 'approved');
 });
 
-test('розыгрыш: только Specialty Кофеёк, отдельное получение и один билет на участника', () => {
+test('розыгрыш: подписка на Specialty Кофеёк и один номер за каждую волну', () => {
   const db = core.emptyDb();
   const ids = [0, 1, 2].map((i) => user(db, i));
   db.users[0].tgChatId = 902;
@@ -342,9 +342,9 @@ test('розыгрыш: только Specialty Кофеёк, отдельное 
   const outgoing = bot.pushNotifications(db, db.notifications.slice(beforeAnnounce));
   assert.equal(outgoing.length, 1);
   assert.match(outgoing[0].text, /Розыгрыш Тайного Санты/);
-  assert.match(outgoing[0].text, /Итоги — 10 декабря/);
+  assert.match(outgoing[0].text, /10 декабря в 23:59/);
   assert.deepEqual(outgoing[0].reply_markup.inline_keyboard.flat().map((button) => button.url || button.callback_data), [
-    'https://t.me/speccof', 'https://t.me/coffeemaniacs_channel', 'raffle:check',
+    'https://t.me/speccof', 'raffle:check',
   ]);
   const afterAnnounce = db.notifications.length;
   call(db, 'POST', '/api/admin/raffle/announce', {}, admin);
@@ -355,22 +355,24 @@ test('розыгрыш: только Specialty Кофеёк, отдельное 
   press(db, 902, 'raffle:claim', 'missing');
   assert.deepEqual(call(db, 'GET', '/api/raffle', null, as(ids[0])).tickets, []);
   assert.throws(() => call(db, 'POST', '/api/raffle/join', { raffleVerifiedChat: 902 }, as(ids[0])), /подтвердите/i);
-  assert.ok(buttons(press(db, 902, 'raffle:check', 'verified')).includes('raffle:claim'));
-  assert.deepEqual(call(db, 'GET', '/api/raffle', null, as(ids[0])).tickets, []);
-  assert.match(texts(press(db, 902, 'raffle:claim', 'verified')), /Волна 1 — №1/);
+  assert.match(texts(press(db, 902, 'raffle:check', 'verified')), /Волна 1 — №1/);
   assert.match(texts(press(db, 902, 'raffle:claim', 'verified')), /Волна 1 — №1/);
   call(db, 'POST', '/api/sent', { round: 2 }, as(ids[0]));
   call(db, 'POST', '/api/sent', { round: 2 }, as(ids[0]));
-  assert.deepEqual(call(db, 'GET', '/api/raffle', null, as(ids[0])).tickets, [{ round: 1, number: 1 }]);
+  const firstUser = db.users[0];
+  assert.equal(core.reconcileRaffleUser(db, ctx, firstUser, 'missing', true).kind, 'subscribe');
+  assert.deepEqual(core.reconcileRaffleUser(db, ctx, firstUser, 'verified', true).tickets.map((t) => t.number), [2]);
+  assert.equal(core.reconcileRaffleUser(db, ctx, firstUser, 'verified', false).kind, 'skip');
+  assert.deepEqual(call(db, 'GET', '/api/raffle', null, as(ids[0])).tickets, [{ round: 1, number: 1 }, { round: 2, number: 2 }]);
   const menu = msg(db, 902, '🎁 Розыгрыш');
-  assert.match(texts(menu), /Итоги — 10 декабря/);
+  assert.match(texts(menu), /10 декабря в 23:59/);
   assert.match(texts(menu), /Волна 1 — №1/);
   db.users[1].tgChatId = 904;
   call(db, 'POST', '/api/sent', { round: 1 }, as(ids[1]));
   press(db, 904, 'raffle:claim', 'verified');
   const roster = call(db, 'GET', '/api/admin/raffle', null, admin).participants;
   assert.deepEqual(roster.map(({ nick, tickets }) => [nick, tickets.map((ticket) => ticket.number)]), [
-    ['@wj_user0', [1]], ['@wj_user1', [2]],
+    ['@wj_user0', [1, 2]], ['@wj_user1', [3]],
   ]);
   assert.throws(() => call(db, 'POST', '/api/admin/raffle/draw', { count: 3 }, admin), /больше/);
   const beforeDraw = db.notifications.length;
@@ -390,7 +392,7 @@ test('старые билеты сохраняются, автоматическ
   call(db, 'POST', '/api/admin/wave-confirm', { n: 1 }, admin);
   const oldSend = (id, date) => Object.assign(db.pairs.find((p) => p.santaId === id), { status: 'sent', sentAt: Date.parse(date) });
   oldSend(ids[0], '2026-12-09T23:59:59+03:00');
-  oldSend(ids[1], '2026-12-10T00:00:00+03:00');
+  oldSend(ids[1], '2026-12-10T23:59:00+03:00');
   db.raffle = { entries: { [ids[0]]: true }, tickets: [{ uid: ids[0], round: 1, number: 47 }], draw: null };
   core.tick(db, ctx);
   db.users[0].tgChatId = 800;

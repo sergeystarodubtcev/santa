@@ -770,7 +770,7 @@ function createBot({ core, secret, siteUrl, username }) {
     if (/розыгрыш|номер(?:ок|к[аиоу])|билет.*розыгрыш/.test(q)) {
       const raffle = user ? call(db, ctx, 'GET', '/api/raffle', null, { userId: user.id }) : null;
       const numbers = raffle?.tickets.map((t) => `Волна ${t.round} — №${t.number}`).join('\n');
-      return answer(`Итоги розыгрыша подведём 10 декабря. Если отметил отправку до конца 9 декабря по Москве, подпишись на «Specialty Кофеёк» и нажми «Получить билет» в разделе розыгрыша.${raffle ? '\n\n' + (numbers || 'У тебя пока нет номерков.') : ''}`,
+      return answer(`Розыгрыш пройдёт 10 декабря в 23:59 по Москве. За каждую волну с отмеченной отправкой бот начисляет номерок, если ты подписан на «Specialty Кофеёк».${raffle ? '\n\n' + (numbers || 'У тебя пока нет номерков.') : ''}`,
         [[['Розыгрыш', 'raffle:menu']]]);
     }
     if (/логин|войти|вход|парол/.test(q)) {
@@ -1227,21 +1227,18 @@ function createBot({ core, secret, siteUrl, username }) {
     }
     const tickets = raffle.tickets.map((t) => `Волна ${t.round} — №${t.number}`);
     const status = tickets.length ? 'Ваши номерки:\n' + tickets.join('\n') : 'У вас пока нет номерков.';
-    const open = !raffle.closed && !tickets.length && !user.banned;
-    const ready = open && raffle.canClaim && membership === 'verified';
+    const open = !raffle.closed && !user.banned && (raffle.canClaim || !tickets.length);
     const explanation = raffle.closed ? '\nРозыгрыш завершён.' : !open ? ''
       : membership === 'unavailable' ? '\nНе удалось проверить подписку через Telegram. Попробуйте позже или напишите организаторам.'
       : membership === 'missing' ? '\nПодписка на «Specialty Кофеёк» пока не подтверждена.'
-      : ready ? '\nПодписка подтверждена. Теперь можно получить билет.'
-      : !raffle.canClaim ? '\nДля участия сначала отметьте отправку подарка до конца 9 декабря по Москве.' : '';
-    out.push({ chat_id: chatId, text: '🎁 <b>Розыгрыш</b>\nОтметьте отправку до конца 9 декабря по Москве и подпишитесь на «Specialty Кофеёк». Один участник получает один новый билет. Итоги — 10 декабря.\n\n'
-      + status + explanation, ...(open ? { reply_markup: raffleChannelButtons(ready) } : {}) });
+      : !raffle.canClaim ? '\nДля участия отметьте отправку до розыгрыша.' : '';
+    out.push({ chat_id: chatId, text: '🎁 <b>Розыгрыш</b>\nОтметьте отправку и подпишитесь на «Specialty Кофеёк». Один номерок за каждую волну с отправкой. Розыгрыш — 10 декабря в 23:59 по Москве.\n\n'
+      + status + explanation, ...(open ? { reply_markup: raffleChannelButtons() } : {}) });
   }
 
-  function raffleChannelButtons(ready = false) {
-    return ib([...CHANNELS.map(({ label, username }) => [[label, 'https://t.me/' + username]]),
-      [['Кофеманьяки · по желанию', 'https://t.me/coffeemaniacs_channel']],
-      ready ? [['🎟 Получить билет', 'raffle:claim']] : [['Проверить подписку', 'raffle:check']]]);
+  function raffleChannelButtons() {
+    return ib([...CHANNELS.map(({ username }) => [['Подпишись', 'https://t.me/' + username]]),
+      [['Проверить подписку', 'raffle:check']]]);
   }
 
   function raffleChannels(out, chatId) {
@@ -1465,7 +1462,7 @@ function createBot({ core, secret, siteUrl, username }) {
         raffleChannels(out, chatId);
       } else if (['raffle:continue', 'raffle:check', 'raffle:claim'].includes(d)) {
         if (u0 && !u0.banned) {
-          raffleMessage(db, ctx, out, chatId, u0, d === 'raffle:claim');
+          raffleMessage(db, ctx, out, chatId, u0, true);
         } else if (u0) {
           out.push({ chat_id: chatId, text: 'Для участия обратитесь к организаторам.' });
         } else {
@@ -2018,6 +2015,10 @@ function createBot({ core, secret, siteUrl, username }) {
       }
       const u = db.users.find((x) => x.id === n.userId);
       if (!u) continue;
+      if (n.action === 'raffle-invite') {
+        if (u.tgChatId) out.push({ method: 'raffleCheck', chat_id: u.tgChatId });
+        continue;
+      }
       if (u.tgChatId && (u.id !== exceptUid || n.action === 'raffle-invite') && (!n.broadcastId || n.direct || noticeOn(userNotices(db, u.id), 'broadcasts'))) {
         const gift = n.giftRound && n.action === 'gift' && db.pairs.find((pair) => pair.recipientId === u.id && core.pairRound(pair) === n.giftRound);
         const giftButton = gift && ib([[gift.status === 'received' ? giftStatusButton('r', { round: n.giftRound })
@@ -2035,7 +2036,8 @@ function createBot({ core, secret, siteUrl, username }) {
           chat_id: u.tgChatId,
           text: (n.action === 'msg' ? '' : '🔔 ') + esc(n.text),
           reply_markup: replyButton || (n.action === 'account-restored' ? ib([[['Личный кабинет', siteUrl + '/cabinet.html']]])
-            : ['raffle-start', 'raffle-invite'].includes(n.action) ? raffleChannelButtons()
+            : ['raffle-start', 'raffle-subscribe', 'raffle-check'].includes(n.action) ? raffleChannelButtons()
+            : n.action === 'raffle-reminder' ? ib([[['Я отправил подарок', 'sent']]])
             : giftButton || (n.buttons && n.buttons.length ? notifButtons(n.buttons) : n.action === 'whom' ? WHOM_WAVE_BTN : n.action === 'gift' ? ib([[['🎉 Я получил подарок', 'gotmenu']]]) : n.action === 'wave2' ? W2_BTN : n.action === 'wavejoin' ? WAVEJOIN_BTN : undefined)),
         });
         photosOf(n).forEach((ph, i) => out.push({ method: 'sendPhoto', chat_id: u.tgChatId, photo: ph, caption: i ? undefined : n.tgCaption || '📷 Фото от вашего Тайного Санты' }));
