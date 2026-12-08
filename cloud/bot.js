@@ -514,24 +514,27 @@ function createBot({ core, secret, siteUrl, username }) {
   const helpExcerpt = (record) => (record.text || (record.attachment ? 'Вложение' : 'Текст не сохранился'))
     .replace(/\s+/g, ' ').trim().slice(0, 100);
 
-  function helpInbox(db, out, chatId, panel, page = 0) {
+  const supportArchiveRow = () => [['Архив', 'hh:archive:0']];
+
+  function helpInbox(db, out, chatId, panel, page = 0, archived = false) {
     const draft = db.tgState[chatId];
     if (!panel && draft?.flow === 'helpreply') panel = draft.panel;
     discardHelpDraft(db, out, chatId, panel);
-    const priority = (record) => record.status === 'waiting' ? 0 : record.status === 'closed' ? 2 : 1;
-    const all = helpHistory(db).filter((entry) => entry.chatId !== chatId)
-      .sort((a, b) => priority(a) - priority(b));
+    const all = helpHistory(db).filter((entry) => entry.chatId !== chatId && (entry.status === 'closed') === archived)
+      .sort((a, b) => Number(b.status === 'waiting') - Number(a.status === 'waiting'));
     page = Math.max(0, Math.min(page, Math.ceil(all.length / 7) - 1));
     const entries = all.slice(page * 7, page * 7 + 7);
     const rows = entries.map((entry, index) => [[`${index + 1}. ${helpLabel(entry).slice(0, 45)}`, 'hh:view:' + entry.id + ':0']]);
-    const text = entries.length ? '<b>Обращения</b>\n\n' + entries.map((entry, index) =>
+    const title = archived ? 'Архив обращений' : 'Обращения';
+    const text = entries.length ? `<b>${title}</b>\n\n` + entries.map((entry, index) =>
       `${index + 1}. <b>${esc(helpLabel(entry))}</b> · ${HELP_STATUS[entry.status]}\n${esc(helpExcerpt(entry))}`).join('\n\n')
-      : 'Пока нет обращений. Они появятся здесь после первого сообщения участника.';
+      : archived ? 'В архиве пока нет закрытых обращений.' : 'Активных обращений пока нет.';
+    const list = archived ? 'hh:archive:' : 'hh:list:';
     const nav = [];
-    if (page > 0) nav.push(['← Назад', 'hh:list:' + (page - 1)]);
-    if ((page + 1) * 7 < all.length) nav.push(['Далее →', 'hh:list:' + (page + 1)]);
+    if (page > 0) nav.push(['← Назад', list + (page - 1)]);
+    if ((page + 1) * 7 < all.length) nav.push(['Далее →', list + (page + 1)]);
     if (nav.length) rows.push(nav);
-    rows.push([['Закрыть', 'adm:inboxclose']]);
+    rows.push(archived ? [['← К активным', 'hh:list:0']] : supportArchiveRow(), [['Закрыть', 'adm:inboxclose']]);
     navigatePanel(out, chatId, panel, text, ib(rows));
   }
 
@@ -570,7 +573,7 @@ function createBot({ core, secret, siteUrl, username }) {
     if (page > 0) rows.push([['← Назад', `hh:view:${record.id}:${page - 1}`]]);
     if (page + 1 < count) rows.push([['Далее →', `hh:view:${record.id}:${page + 1}`]]);
     if (answerPage > page + 1) rows.push([['К ответу', `hh:view:${record.id}:${answerPage}`]]);
-    rows.push(supportInboxRow());
+    rows.push(record.status === 'closed' ? [['← К архиву', 'hh:archive:0']] : supportInboxRow());
     navigatePanel(out, chatId, panel, header + '\n\n' + pages[page], ib(rows));
   }
 
@@ -1495,7 +1498,7 @@ function createBot({ core, secret, siteUrl, username }) {
         const [, action, id, index] = d.split(':');
         const panel = supportPanelOf(msg);
         const page = Number(index) || 0;
-        if (action === 'list') helpInbox(db, out, chatId, panel, Number(id) || 0);
+        if (action === 'list' || action === 'archive') helpInbox(db, out, chatId, panel, Number(id) || 0, action === 'archive');
         else {
           const record = helpHistory(db).find((item) => item.id === id);
           if (!record) out[0].text = 'Обращение не найдено.';
@@ -1508,7 +1511,7 @@ function createBot({ core, secret, siteUrl, username }) {
             if (state?.request?.historyId === record.id) delete state.request;
             syncHelpWaiting(db, record.chatId);
             showSupportPanel(out, chatId, panel, '✅ Обращение закрыто.',
-              ib([[['Исходное обращение', 'hh:view:' + record.id + ':0']], supportInboxRow()]));
+              ib([[['Исходное обращение', 'hh:view:' + record.id + ':0']], supportInboxRow(), supportArchiveRow()]));
           } else if (action === 'quick') {
             const rows = Object.entries(HELP_QUICK_REPLIES).map(([key, [title]]) => [[title, 'hh:phrase:' + id + ':' + key]]);
             rows.push([['← К обращению', 'hh:view:' + id + ':0']]);
