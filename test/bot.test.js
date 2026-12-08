@@ -344,6 +344,7 @@ test('поддержка просит подтвердить отправку и
   assert.ok(qrFlow.out.some((o) => o.reply_markup?.inline_keyboard.flat().some((b) => b.callback_data === 'pick:1')));
   const confirmations = submitted.out.filter((o) => o.chat_id === 990);
   assert.equal(confirmations.length, 1);
+  assert.ok(button(submitted, 'hh:close:'));
   assert.deepEqual([confirmations[0].method, confirmations[0].message_id, confirmations[0].text], ['editMessageText', 501, '✅ Ответ отправлен.']);
   const back = pressAdmin(button(submitted, 'adm:inbox'));
   assert.equal(back.out[1].method, 'editMessageText');
@@ -430,4 +431,40 @@ test('быстрый ответ и команда /reply сохраняют те
   const [last, earlier] = db.tgHelpHistory;
   assert.deepEqual(last.replies, ['Уточню детали по рекламации']);
   assert.match(earlier.replies[0], /чуть подробнее/);
+});
+
+test('досье оставляет исходное обращение, быстрый ответ редактируется, а спасибо можно закрыть', () => {
+  const { db } = drawnDb();
+  const admin = 990;
+  const participant = 901;
+  db.tgAdmins = [admin];
+  db.users[0].tgChatId = participant;
+  msg(db, participant, '/help');
+  const original = 'Нужна помощь с таможенной декларацией';
+  const report = msg(db, participant, original).out.find((item) => item.chat_id === admin);
+  const get = (response, prefix) => response.out.flatMap((item) => item.reply_markup?.inline_keyboard?.flat() || [])
+    .find((button) => button.callback_data?.startsWith(prefix)).callback_data;
+  const click = (data) => press(db, admin, data, {}, { message_id: 24 });
+  const dossier = click(get({ out: [report] }, 'ha:who:'));
+  assert.equal(dossier.out.length, 2);
+  assert.equal(dossier.out[1].method, undefined);
+  assert.match(dossier.out[1].text, /Досье/);
+  const quick = click(get({ out: [report] }, 'hh:quick:'));
+  const draft = click(get(quick, 'hh:phrase:'));
+  assert.ok(draft.out.every((item) => item.chat_id !== participant));
+  assert.match(draft.out[1].text, /Связался с вашим получателем, жду ответа/);
+  const sent = click(draft.out[1].reply_markup.inline_keyboard.flat().find((button) => button.callback_data.endsWith(':send')).callback_data);
+  assert.ok(sent.out.some((item) => item.chat_id === participant && /Связался/.test(item.text)));
+  const record = db.tgHelpHistory.find((item) => item.text === original);
+  assert.equal(get(sent, 'hh:close:'), 'hh:close:' + record.id);
+  const thanks = msg(db, participant, 'Спасибо большое! 🙏');
+  assert.equal(thanks.out.length, 1);
+  assert.equal(thanks.out[0].chat_id, admin);
+  assert.deepEqual(record.followups, ['Спасибо большое! 🙏']);
+  const close = click(get(thanks, 'hh:close:'));
+  assert.match(close.out[1].text, /Обращение закрыто/);
+  assert.equal(record.status, 'closed');
+  assert.equal(msg(db, participant, 'Спасибо!').out.length, 0);
+  const reopened = click('hh:view:' + record.id + ':0');
+  assert.match(reopened.out[1].text, /Закрыто[\s\S]*таможенной декларацией[\s\S]*Связался[\s\S]*Спасибо большое/);
 });

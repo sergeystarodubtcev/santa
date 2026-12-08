@@ -34,7 +34,7 @@ const BTN = {
 const MAIN_KB = { keyboard: [[{ text: BTN.whom }, { text: BTN.sent }], [{ text: BTN.form }, { text: BTN.got }], [{ text: BTN.chat }, { text: BTN.wave }], [{ text: BTN.help }], [{ text: BTN.raffle }]], resize_keyboard: true };
 const ADM = { menu: '⚙️ Админка', status: '📊 Статус', send: '📣 Рассылка', who: '🔎 Досье', inbox: '✍️ Обращения' };
 const ADM_NAV = new Set(['alerts', 'alert', 'manage', 'user', 'useralerts', 'useralert', 'chain', 'exclude', 'replace',
-  'picknew', 'moderation', 'search', 'st', 'who', 'pk', 'send', 'l', 'r', 'o']);
+  'picknew', 'moderation', 'search', 'st', 'pk', 'send', 'l', 'r', 'o']);
 const ADMIN_KB = { keyboard: MAIN_KB.keyboard.concat([[{ text: ADM.menu }, { text: ADM.inbox }]]), resize_keyboard: true };
 const ib = (rows) => ({ inline_keyboard: rows.map((r) => r.map(([text, data]) => (/^https?:/.test(data) ? { text, url: data } : { text, callback_data: data }))) });
 const WHOM_BTN = ib([[['🎁 Узнать кому', 'whom']]]);
@@ -172,7 +172,9 @@ function createBot({ core, secret, siteUrl, username }) {
   // досье + кнопки «📬 Прикрепить код получения» для его неполученных подарков
   function dossierMsg(db, chatId, uid) {
     const ins = db.pairs.filter((x) => x.recipientId === uid && !x.failed && x.status !== 'received' && ['drawn', 'closed'].includes(((db.waves || []).find((w) => w.n === core.pairRound(x)) || {}).status));
-    return { chat_id: chatId, text: dossier(db, uid), reply_markup: ins.length ? ib(ins.map((x) => [[`📬 Прикрепить ему код получения${ins.length > 1 ? ` (${core.pairRound(x)}-я волна)` : ''}`, `adm:pk:${uid}:${core.pairRound(x)}`]])) : undefined };
+    const rows = ins.map((x) => [[`📬 Прикрепить ему код получения${ins.length > 1 ? ` (${core.pairRound(x)}-я волна)` : ''}`, `adm:pk:${uid}:${core.pairRound(x)}`]]);
+    rows.push([['Закрыть досье', 'adm:inboxclose']]);
+    return { chat_id: chatId, text: dossier(db, uid), reply_markup: ib(rows) };
   }
 
   const WST = { open: '📝 идёт запись', drawing: '🎲 ждёт вашего подтверждения', drawn: '✅ пары у участников', closed: '⏹ остановлена' };
@@ -498,7 +500,15 @@ function createBot({ core, secret, siteUrl, username }) {
     return db.tgHelpHistory = history;
   }
 
-  const HELP_STATUS = { waiting: 'Ждёт ответа', auto: 'Ответил бот', answered: 'Отвечено', legacy: 'Старое обращение' };
+  const HELP_STATUS = { waiting: 'Ждёт ответа', auto: 'Ответил бот', answered: 'Отвечено', closed: 'Закрыто', legacy: 'Старое обращение' };
+  const helpRecordActions = (record) => record && record.status !== 'closed'
+    ? [[['✍️ Ответить', 'hh:reply:' + record.id], ['⚡ Быстрый ответ', 'hh:quick:' + record.id]],
+      [['Закрыть обращение', 'hh:close:' + record.id]]] : [];
+  const helpAfterReply = (record) => [
+    ...(record ? [[['Исходное обращение', 'hh:view:' + record.id + ':0']],
+      [['Закрыть обращение', 'hh:close:' + record.id]]] : []),
+    supportInboxRow(),
+  ];
   const helpLabel = (record) => record.key && !/^id\d+$/i.test(record.key) ? '@' + record.key
     : record.name || `Участник №${record.chatId}`;
   const helpExcerpt = (record) => (record.text || (record.attachment ? 'Вложение' : 'Текст не сохранился'))
@@ -508,8 +518,9 @@ function createBot({ core, secret, siteUrl, username }) {
     const draft = db.tgState[chatId];
     if (!panel && draft?.flow === 'helpreply') panel = draft.panel;
     discardHelpDraft(db, out, chatId, panel);
+    const priority = (record) => record.status === 'waiting' ? 0 : record.status === 'closed' ? 2 : 1;
     const all = helpHistory(db).filter((entry) => entry.chatId !== chatId)
-      .sort((a, b) => Number(b.status === 'waiting') - Number(a.status === 'waiting'));
+      .sort((a, b) => priority(a) - priority(b));
     page = Math.max(0, Math.min(page, Math.ceil(all.length / 7) - 1));
     const entries = all.slice(page * 7, page * 7 + 7);
     const rows = entries.map((entry, index) => [[`${index + 1}. ${helpLabel(entry).slice(0, 45)}`, 'hh:view:' + entry.id + ':0']]);
@@ -551,9 +562,10 @@ function createBot({ core, secret, siteUrl, username }) {
     if (answerPage === undefined && record.status === 'answered') {
       answerPage = addSection('Ответ организатора', 'Текст старого ответа не сохранился.');
     }
+    for (const followup of record.followups || []) addSection('Ответ участника', followup);
     const count = pages.length;
     if (page < 0 || page >= count) return;
-    const rows = [[['✍️ Ответить', 'hh:reply:' + record.id]]];
+    const rows = helpRecordActions(record);
     if (record.attachment) rows.push([helpAdminButton('📎 Открыть вложение', 'file', record.chatId, record.attachment)]);
     if (page > 0) rows.push([['← Назад', `hh:view:${record.id}:${page - 1}`]]);
     if (page + 1 < count) rows.push([['Далее →', `hh:view:${record.id}:${page + 1}`]]);
@@ -591,7 +603,7 @@ function createBot({ core, secret, siteUrl, username }) {
     db.tgHelpRecent = [{ chatId, key, waiting: !!forwarded || !!recent.find((entry) => entry.chatId === chatId)?.waiting },
       ...recent.filter((entry) => entry.chatId !== chatId)].slice(0, 40);
     if (!admins.length) return;
-    const choices = [[['✍️ Ответить', 'hh:reply:' + record.id]]];
+    const choices = helpRecordActions(record);
     if (user) choices.push([helpAdminButton('🔎 Досье участника', 'who', chatId)]);
     if (forwarded) {
       choices.push([helpAdminButton('✅ Взял в работу', 'take', chatId, 0, null, record.id),
@@ -650,16 +662,21 @@ function createBot({ core, secret, siteUrl, username }) {
     return true;
   }
 
-  function recordHelpReply(db, chatId, { recordId, text, close = true }) {
+  function recordHelpReply(db, chatId, { recordId, text, close = true, at }) {
     const history = helpHistory(db);
     const record = recordId ? history.find((item) => item.id === recordId && item.chatId === chatId)
-      : history.find((item) => item.chatId === chatId && item.status === 'waiting') || history.find((item) => item.chatId === chatId);
+      : history.find((item) => item.chatId === chatId && item.status === 'waiting')
+        || history.find((item) => item.chatId === chatId && item.status !== 'closed');
     if (record) {
-      if (text) (record.replies ||= []).push(text);
-      if (close) record.status = 'answered';
+      if (text) { (record.replies ||= []).push(text); record.lastReplyAt = at; }
+      if (close && record.status !== 'closed') record.status = 'answered';
     }
-    if (!close) return;
-    const waiting = history.some((item) => item.chatId === chatId && item.status === 'waiting');
+    if (close) syncHelpWaiting(db, chatId);
+    return record;
+  }
+
+  function syncHelpWaiting(db, chatId) {
+    const waiting = helpHistory(db).some((item) => item.chatId === chatId && item.status === 'waiting');
     const entry = (db.tgHelpRecent || []).find((item) => item.chatId === chatId);
     if (entry) entry.waiting = waiting;
     const state = db.tgState[chatId];
@@ -667,6 +684,21 @@ function createBot({ core, secret, siteUrl, username }) {
       delete state.awaitingOrganizer;
       delete state.forwarded;
     }
+  }
+
+  function noteHelpThanks(db, out, chatId, text) {
+    const normalized = text.toLowerCase().replace(/ё/g, 'е').replace(/[!.,…😊🙏❤️❤\s]+/g, ' ').trim();
+    if (!/^(?:спасибо(?: (?:большое|огромное|вам|все понятно|за помощь|за ответ|разобрался|разобралась))*|большое спасибо|огромное спасибо|благодарю)$/.test(normalized)) return false;
+    const record = helpHistory(db).filter((item) => item.chatId === chatId && (item.replies?.length || item.status === 'answered'))
+      .sort((a, b) => (b.lastReplyAt || 0) - (a.lastReplyAt || 0))[0];
+    if (!record) return false;
+    if (record.status === 'closed') return true;
+    (record.followups ||= []).push(text);
+    for (const admin of adminsFor(db, 'help')) {
+      if (admin !== chatId) out.push({ chat_id: admin, text: `<b>${esc(helpLabel(record))} ответил(а)</b>\n\n${esc(text)}`,
+        reply_markup: ib(helpAfterReply(record)) });
+    }
+    return true;
   }
 
   function santaProblem(db, out, chatId, user, st, request) {
@@ -851,12 +883,28 @@ function createBot({ core, secret, siteUrl, username }) {
       [[['Заказ приехал — передать код', 'pick:' + round]]]);
   }
 
-  function beginHelpReply(db, out, chatId, panel, target, record) {
+  const HELP_QUICK_REPLIES = {
+    recipient: ['Связался с получателем', 'Связался с вашим получателем, жду ответа. Как только будет информация, напишу сюда.'],
+    sender: ['Связался с Сантой', 'Написал твоему Санте, жду ответа. Как только он ответит, сообщу здесь.'],
+    checking: ['Проверю и вернусь', 'Проверю, что случилось, и напишу сюда, когда разберусь.'],
+    wave: ['Уточнить волну', 'Подскажи, пожалуйста, о какой волне и посылке речь? Так быстрее найду нужную информацию.'],
+    parcel: ['Уточню статус посылки', 'Уточню статус отправки и напишу сюда, как только будет информация.'],
+    ready: ['Вопрос решён', 'Готово, вопрос решён. Если что-то ещё понадобится, напиши сюда.'],
+    thanks: ['Спасибо за уточнение', 'Спасибо, что уточнили! Если понадобится ещё помощь, напишите сюда.'],
+  };
+
+  function beginHelpReply(db, out, chatId, panel, target, record, text) {
     discardHelpDraft(db, out, chatId, panel);
     const user = userByChat(db, target);
     const recent = (db.tgHelpRecent || []).find((entry) => entry.chatId === target);
     const targetLabel = helpLabel(record || { key: user?.tg || recent?.key, name: user?.name, chatId: target });
-    db.tgState[chatId] = { flow: 'helpreply', target, targetLabel, panel, recordId: record?.id, buttons: [] };
+    const draft = db.tgState[chatId] = { flow: 'helpreply', target, targetLabel, panel, recordId: record?.id, buttons: [] };
+    if (text) {
+      draft.text = text;
+      draft.token = crypto.randomBytes(6).toString('hex');
+      helpDraftPanel(out, chatId, draft, false);
+      return;
+    }
     const rows = record ? [[['Исходное обращение', 'hh:view:' + record.id + ':0']], supportInboxRow()] : [supportInboxRow()];
     showSupportPanel(out, chatId, panel, `Напиши ответ ${esc(targetLabel)}. Перед отправкой можно добавить кнопки.`, ib(rows));
   }
@@ -871,21 +919,20 @@ function createBot({ core, secret, siteUrl, username }) {
     const recordId = parts.length === 6 ? parts[4] : undefined;
     const target = Number(rawTarget);
     const user = userByChat(db, target);
+    const record = recordId && helpHistory(db).find((item) => item.id === recordId && item.chatId === target);
     const pair = action === 'sent' ? supportPair(db, user, Number(round)) : null;
     const signed = data.slice(0, data.lastIndexOf(':')) + ':' + (pair ? pair.santaId + ':' + pair.recipientId : '');
     if (!Number.isSafeInteger(target) || token !== sign(signed) || (action === 'sent' && pair?.status !== 'assigned')) {
       out[0].text = 'Действие больше недоступно: статус или получатель изменился.';
       return;
     }
+    if (record?.status === 'closed') { out[0].text = 'Обращение уже закрыто.'; return; }
     if (action === 'reply') {
       beginHelpReply(db, out, chatId, panel, target);
       return;
     }
     if (action === 'who' && user) {
-      discardHelpDraft(db, out, chatId, panel);
-      const dossier = dossierMsg(db, chatId, user.id);
-      const replyMarkup = { inline_keyboard: [...(dossier.reply_markup?.inline_keyboard || []), ...ib([supportInboxRow()]).inline_keyboard] };
-      navigatePanel(out, chatId, panel, dossier.text, replyMarkup);
+      out.push(dossierMsg(db, chatId, user.id));
       return;
     }
     if (action === 'file' && Number.isSafeInteger(Number(round)) && Number(round) > 0) {
@@ -895,9 +942,9 @@ function createBot({ core, secret, siteUrl, username }) {
     if (action === 'sent') {
       call(db, ctx, 'POST', '/api/sent', { round: Number(round), track: pair.track || '' }, { userId: user.id });
       const text = `📦 Организатор подтвердил отправку в волне ${round}. Получатель получит уведомление.`;
-      recordHelpReply(db, target, { recordId, text });
+      const saved = recordHelpReply(db, target, { recordId, text, at: ctx.now() });
       if (target !== chatId) out.push({ chat_id: target, text });
-      showSupportPanel(out, chatId, panel, `✅ Волна ${round}: отправка подтверждена.`, ib([supportInboxRow()]));
+      showSupportPanel(out, chatId, panel, `✅ Волна ${round}: отправка подтверждена.`, ib(helpAfterReply(saved)));
       return;
     }
     const replies = { take: 'Я взял твой вопрос в работу. Напишу сюда, когда разберусь.',
@@ -906,9 +953,9 @@ function createBot({ core, secret, siteUrl, username }) {
     if (action === 'detail') {
       db.tgState[target] = { ...db.tgState[target], flow: 'help', awaitingOrganizer: true };
     }
-    recordHelpReply(db, target, { recordId, text: replies[action], close: false });
+    const saved = recordHelpReply(db, target, { recordId, text: replies[action], close: false, at: ctx.now() });
     if (target !== chatId) out.push({ chat_id: target, text: '💬 <b>Ответ организатора:</b>\n' + replies[action] });
-    showSupportPanel(out, chatId, panel, '✅ Ответ отправлен.' + (target === chatId ? '\n\n' + replies[action] : ''), ib([supportInboxRow()]));
+    showSupportPanel(out, chatId, panel, '✅ Ответ отправлен.' + (target === chatId ? '\n\n' + replies[action] : ''), ib(helpAfterReply(saved)));
   }
 
   const HELP_REPLY_BUTTONS = { chatSanta: '💬 Написать отправителю', chatRecipient: '💬 Написать получателю',
@@ -929,7 +976,7 @@ function createBot({ core, secret, siteUrl, username }) {
     showSupportPanel(out, chatId, draft.panel, picking ? '<b>Выбери кнопки для ответа</b>' + selected : preview, ib(rows));
   }
 
-  function helpDraftAction(db, out, chatId, callback, draft) {
+  function helpDraftAction(db, ctx, out, chatId, callback, draft) {
     if (!isAdmin(db, chatId)) return;
     const [, token, action, kind] = callback.data.split(':');
     if (draft?.flow !== 'helpreply' || !draft.text || draft.token !== token) {
@@ -948,6 +995,11 @@ function createBot({ core, secret, siteUrl, username }) {
       return;
     }
     if (action === 'send') {
+      if (draft.recordId && helpHistory(db).some((item) => item.id === draft.recordId && item.status === 'closed')) {
+        delete db.tgState[chatId];
+        out[0].text = 'Обращение уже закрыто.';
+        return;
+      }
       const buttons = draft.buttons.flatMap((id) => {
         const text = HELP_REPLY_BUTTONS[id];
         if (id === 'qr') return [[{ text, callback_data: 'pick:choose' }]];
@@ -955,8 +1007,8 @@ function createBot({ core, secret, siteUrl, username }) {
         return notifButtons([{ kind: id, text }])?.inline_keyboard || [];
       });
       delete db.tgState[chatId];
-      recordHelpReply(db, draft.target, { recordId: draft.recordId, text: draft.text });
-      const afterReply = draft.recordId ? [[['Исходное обращение', 'hh:view:' + draft.recordId + ':0']], supportInboxRow()] : [supportInboxRow()];
+      const saved = recordHelpReply(db, draft.target, { recordId: draft.recordId, text: draft.text, at: ctx.now() });
+      const afterReply = helpAfterReply(saved);
       if (draft.target === chatId) {
         const replyMarkup = { inline_keyboard: [...buttons, ...ib(afterReply).inline_keyboard] };
         navigatePanel(out, chatId, draft.panel, '✅ Ответ отправлен.\n\n' + esc(draft.text), replyMarkup);
@@ -1438,7 +1490,7 @@ function createBot({ core, secret, siteUrl, username }) {
         const report = (db.tgHelpReportPages || []).find((item) => item.id === id);
         if (report?.pages[Number(page)] && msg.message_id) helpReportPage(out, chatId, report, Number(page), msg.message_id);
       } else if (d.startsWith('hd:')) {
-        helpDraftAction(db, out, chatId, cb, st);
+        helpDraftAction(db, ctx, out, chatId, cb, st);
       } else if (d.startsWith('hh:') && isAdmin(db, chatId)) {
         const [, action, id, index] = d.split(':');
         const panel = supportPanelOf(msg);
@@ -1448,7 +1500,22 @@ function createBot({ core, secret, siteUrl, username }) {
           const record = helpHistory(db).find((item) => item.id === id);
           if (!record) out[0].text = 'Обращение не найдено.';
           else if (action === 'view') viewHelpRecord(out, chatId, panel, record, page);
-          else if (action === 'reply') beginHelpReply(db, out, chatId, panel, record.chatId, record);
+          else if (record.status === 'closed') out[0].text = 'Обращение уже закрыто.';
+          else if (action === 'close') {
+            record.status = 'closed';
+            if (st?.flow === 'helpreply' && st.recordId === record.id) discardHelpDraft(db, out, chatId, panel);
+            const state = db.tgState[record.chatId];
+            if (state?.request?.historyId === record.id) delete state.request;
+            syncHelpWaiting(db, record.chatId);
+            showSupportPanel(out, chatId, panel, '✅ Обращение закрыто.',
+              ib([[['Исходное обращение', 'hh:view:' + record.id + ':0']], supportInboxRow()]));
+          } else if (action === 'quick') {
+            const rows = Object.entries(HELP_QUICK_REPLIES).map(([key, [title]]) => [[title, 'hh:phrase:' + id + ':' + key]]);
+            rows.push([['← К обращению', 'hh:view:' + id + ':0']]);
+            showSupportPanel(out, chatId, panel, 'Выбери готовую фразу. Перед отправкой можно её изменить.', ib(rows));
+          } else if (action === 'phrase' && Object.hasOwn(HELP_QUICK_REPLIES, index)) {
+            beginHelpReply(db, out, chatId, panel, record.chatId, record, HELP_QUICK_REPLIES[index][1]);
+          } else if (action === 'reply') beginHelpReply(db, out, chatId, panel, record.chatId, record);
         }
       } else if (d === 'adm:inbox' && isAdmin(db, chatId)) {
         helpInbox(db, out, chatId, supportPanelOf(msg));
@@ -1718,8 +1785,8 @@ function createBot({ core, secret, siteUrl, username }) {
       if (target !== chatId) out.push({ chat_id: target, text: '💬 <b>Ответ организатора:</b>\n' + esc(m[2]) });
       const panel = st?.flow === 'helpreply' ? st.panel : null;
       if (st?.flow === 'helpreply') delete db.tgState[chatId];
-      showSupportPanel(out, chatId, panel, `✅ Отправил @${esc(key)}.`, ib([supportInboxRow()]));
-      recordHelpReply(db, target, { recordId: st?.flow === 'helpreply' && st.target === target ? st.recordId : undefined, text: m[2] });
+      const saved = recordHelpReply(db, target, { recordId: st?.flow === 'helpreply' && st.target === target ? st.recordId : undefined, text: m[2], at: ctx.now() });
+      showSupportPanel(out, chatId, panel, `✅ Отправил @${esc(key)}.`, ib(helpAfterReply(saved)));
       return { out, actingUid };
     }
     if ((text === '🛡 Модерация' || text === '/moderation') && isAdmin(db, chatId)) { modPanel(db, out, chatId); return { out, actingUid }; }
@@ -1812,6 +1879,7 @@ function createBot({ core, secret, siteUrl, username }) {
     }
     const opensHelp = (!st || st.flow === 'msgAlbum') && text && !text.startsWith('/')
       && (isSantaProblem(text) || isIncomingQuestion(text));
+    if (text && (!st || st.flow === 'help') && noteHelpThanks(db, out, chatId, text)) return { out, actingUid };
     const usesMainMenu = st?.flow === 'help' && text !== BTN.done && Object.values(BTN).includes(text);
     if (usesMainMenu) delete db.tgState[chatId];
     if ((st?.flow === 'help' && !usesMainMenu) || opensHelp) {
