@@ -1,0 +1,51 @@
+name: Save the revised caption of the scheduled Santa post
+on:
+  push:
+    branches: [codex/santa-schedule-approved-20261209]
+    paths: [.github/workflows/save-approved-raffle-copy.yml]
+permissions:
+  contents: read
+concurrency: santa-raffle-results-scheduling
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const base = 'https://santa.speccof.ru';
+          const path = '/api/admin/raffle/channel-post';
+          async function request(path, body, token) {
+            const response = await fetch(base + path, {
+              method: body === undefined ? 'GET' : 'POST',
+              headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+              body: body === undefined ? undefined : JSON.stringify(body),
+              signal: AbortSignal.timeout(20000),
+            });
+            if (!response.ok) throw new Error('Production request returned HTTP ' + response.status);
+            return response.json();
+          }
+          (async () => {
+            const { token } = await request('/api/admin/login', { password: process.env.ADMIN_PASSWORD });
+            const { post } = await request(path, undefined, token);
+            assert.equal(post?.status, 'pending');
+            assert.equal(post?.channel, '@speccof');
+            assert.equal(post?.drawCount, 2);
+            assert.ok(post.plannedAt > Date.now());
+            const text = [
+              '🎄 Итоги розыгрыша Тайного Санты',
+              'Спасибо всем, кто уже отправил подарки. Вот победители:\n{winners}',
+              'Победители, нажмите «Проверить результаты», а в боте — «Получить приз». Организаторы свяжутся с вами.',
+              'Если подарок ещё не отправлен, у вас есть 5 дней — до 15 декабря, 23:59 по Москве.',
+              'Всем спасибо за участие!',
+            ].join('\n\n');
+            const { post: saved } = await request(path, {
+              action: 'edit-caption', id: post.id, previousPlannedAt: post.plannedAt, text,
+            }, token);
+            assert.deepEqual(saved, post);
+            console.log('RAFFLE_CAPTION=saved schedule=unchanged channel=@speccof winners=2');
+          })().catch((e) => { console.error(e.message); process.exitCode = 1; });
+          JS
