@@ -1,6 +1,16 @@
 name: Проверка каналов розыгрыша
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      reconcile:
+        description: Начислить недостающие номера и отправить уведомления
+        type: boolean
+        default: false
+      sample_key:
+        description: SHA-256 ника для отдельной сверки
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -8,13 +18,14 @@ permissions:
 jobs:
   channels:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
       - name: Проверить права в канале розыгрыша
+        if: ${{ !inputs.reconcile }}
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         run: |
@@ -49,3 +60,9 @@ jobs:
             if (channels.some((item) => !item.administrator)) process.exitCode = 1;
           }).catch(() => { process.exitCode = 1; });
           JS
+      - name: Сверить отправки, начислить номера и разослать сообщения
+        if: ${{ inputs.reconcile }}
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          RAFFLE_SAMPLE_KEY: ${{ inputs.sample_key }}
+        run: node relay/raffle-reconcile.cjs

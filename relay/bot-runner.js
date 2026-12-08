@@ -12,7 +12,7 @@
  */
 const crypto = require('node:crypto');
 const { publishRafflePost } = require('../cloud/raffle-post.js');
-const { raffleMembership } = require('../cloud/raffle-membership.js');
+const { raffleMembership, raffleSubscriptionFor, raffleJoinedUser } = require('../cloud/raffle-membership.js');
 
 const TOKEN = process.env.TG_BOT_TOKEN;
 const API = (process.env.SITE_API || '').replace(/\/$/, '');
@@ -94,6 +94,12 @@ async function syncPhotos() {
 async function deliver(out) {
   for (const item of out || []) {
     const { method = 'sendMessage', pin, ...payload } = item;
+    if (method === 'raffleCheck') {
+      const membership = await raffleSubscriptionFor(tg, Number(TOKEN.split(':')[0]), payload.chat_id);
+      const result = await site('/api/tg/raffle-sync', { mode: 'auto', chatId: payload.chat_id, membership }, true);
+      await deliver(result.out);
+      continue;
+    }
     if (method === 'sendMessage') Object.assign(payload, { parse_mode: 'HTML', disable_web_page_preview: true });
     if (method === 'sendPhoto' && typeof payload.photo === 'string' && /\/api\/img\?/.test(payload.photo)) { await sendSitePhoto(payload); continue; }
     const result = await tg(method, payload);
@@ -161,10 +167,12 @@ async function checkWatch() {
       await deliverRafflePost();
       await syncPhotos();
     }
-    const updates = await tg('getUpdates', { offset, timeout: 20, allowed_updates: ['message', 'callback_query'] });
+    const updates = await tg('getUpdates', { offset, timeout: 20, allowed_updates: ['message', 'callback_query', 'chat_member'] });
     if (!updates) { await sleep(3000); continue; }
     for (const u of updates) {
       offset = u.update_id + 1;
+      const joined = raffleJoinedUser(u);
+      if (joined) { await deliver([{ method: 'raffleCheck', chat_id: joined }]); handled++; continue; }
       const membership = await raffleMembership(u, tg, Number(TOKEN.split(':')[0]));
       const res = await site('/api/tg/relay', { update: u, raffleMembership: membership });
       await deliver(res.out);

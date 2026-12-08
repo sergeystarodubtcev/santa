@@ -243,7 +243,7 @@
     $('[data-raffle-announcement]').textContent = r.announcement
       ? `Поставлено в рассылку: объявлений — ${r.announcement.users}.`
       : r.draw ? 'Розыгрыш завершён.' : 'Участники получат одно объявление с условиями, каналами организаторов и кнопкой участия.';
-    $('[data-raffle-deadline]').textContent = r.deadline ? 'Отправки учитываются по ' + FX.fmtDate(r.deadline) + ' включительно, по Москве. Итоги — ' + r.resultsDay + '.' : '';
+    $('[data-raffle-deadline]').textContent = r.deadline ? 'Отправки учитываются до розыгрыша. Розыгрыш — ' + r.resultsDay + '.' : '';
     $('[data-raffle-waves]').innerHTML = (state.waves || []).map((w) =>
       `<li><span>Волна ${w.n}</span><b>${Number((r.byRound || {})[w.n] || 0)}</b></li>`).join('');
     $('[data-raffle-heading]').textContent = r.draw ? 'Победители' : 'Провести розыгрыш';
