@@ -29,17 +29,24 @@ jobs:
             const [bot, chat] = await Promise.all([telegram('getMe', {}), telegram('getChat', { chat_id: '@' + target })]);
             if (bot.username !== 'coffeemaniacs_bot' || chat.type !== 'channel' || chat.username?.toLowerCase() !== target
                 || chat.title?.trim().toLowerCase() !== 'фильтруем гондурас') throw new Error('Draft channel or bot identity could not be verified');
-            const title = '🎄 Тайный Санта подвёл итоги розыгрыша!';
-            const caption = [
-              title,
-              '🧪 Тестовый пост',
-              'Спасибо всем, кто этой зимой отправил подарки и порадовал своего получателя. Нажми «Проверить результаты», чтобы увидеть победителей. Если твой номерок выиграл, нажми в боте «Получить приз». Организаторы свяжутся с тобой и расскажут, как его забрать.',
-              'Если ты ещё не успел отправить подарок, у тебя есть ещё 5 дней. Дедлайн отправки — 15 декабря в 23:59 по Москве.',
-              '1. Ирина №28\n2. Дима №123',
-            ].join('\n\n');
+            const title = '🎄 Итоги розыгрыша Тайного Санты';
+            const winners = [
+              { name: 'Ирина', number: 28, username: 'irina_example_20261210' },
+              { name: 'Дима', number: 123, username: 'dmpr122' },
+            ];
+            let caption = title + '\n\n🧪 Тестовый пост\n\nСпасибо всем, кто уже отправил подарки. Вот победители:';
+            const entities = [{ type: 'bold', offset: 0, length: title.length }];
+            winners.forEach(({ name, number, username }, i) => {
+              caption += '\n' + (i + 1) + '. ' + name + ' №' + number + ' — ';
+              entities.push({ type: 'text_link', offset: caption.length, length: username.length + 1, url: 'https://t.me/' + username });
+              caption += '@' + username;
+            });
+            caption += '\n\nПобедители, нажмите «Проверить результаты», а в боте — «Получить приз». Организаторы свяжутся с вами.'
+              + '\n\nЕсли подарок ещё не отправлен, у вас есть 5 дней — до 15 декабря, 23:59 по Москве.'
+              + '\n\nВсем спасибо за участие!';
             const sent = await telegram('copyMessage', {
-              chat_id: chat.id, from_chat_id: chat.id, message_id: 39, caption,
-              caption_entities: [{ type: 'bold', offset: 0, length: title.length }],
+              chat_id: chat.id, from_chat_id: chat.id, message_id: 40, caption,
+              caption_entities: entities,
               reply_markup: { inline_keyboard: [[{
                 text: 'Проверить результаты', url: 'https://t.me/' + bot.username + '?start=raffle_results',
               }]] },
