@@ -52,6 +52,7 @@ async function publishRafflePost(fetcher, token, post) {
       payload = new FormData();
       payload.set('chat_id', chatId);
       payload.set('caption', post.text);
+      if (post.captionEntities?.length) payload.set('caption_entities', JSON.stringify(post.captionEntities));
       payload.set('reply_markup', JSON.stringify(markup));
       const { type, data } = post.image;
       payload.set('photo', new Blob([Buffer.from(data, 'base64')], { type }), 'raffle.' + type.split('/')[1]);
