@@ -30,16 +30,19 @@ function rafflePostInput(core, body, username) {
   return { channel, text, image, buttons, ...(results ? { kind: 'results' } : {}) };
 }
 
-const WINNING_NUMBERS_LINE = '\n\nВыигравшие номерки — ';
-
-function raffleResultsCaption(post, numbers) {
-  const suffix = numbers.map((number) => '№' + number).join(', ');
-  return post.text.trimEnd() + WINNING_NUMBERS_LINE + suffix + '.';
+function raffleResultsCaption(post, winners) {
+  const body = post.text.trim();
+  const title = body.split(/\r?\n/, 1)[0].trimEnd();
+  const list = winners.map(({ name, number }, i) => `${i + 1}. ${name} №${number}`);
+  return {
+    text: body + '\n\n' + list.join('\n'),
+    captionEntities: [{ type: 'bold', offset: 0, length: title.length }],
+  };
 }
 
 function validateRaffleResultsCaption(core, post, count) {
-  const longest = raffleResultsCaption(post, Array(count).fill(Number.MAX_SAFE_INTEGER));
-  if (longest.length > 1024) throw new core.SantaError(400, 'Сократите текст, чтобы в подписи к картинке поместились выигравшие номера');
+  const longest = raffleResultsCaption(post, Array(count).fill({ name: 'А'.repeat(20), number: Number.MAX_SAFE_INTEGER }));
+  if (longest.text.length > 1024) throw new core.SantaError(400, 'Сократите текст, чтобы в подписи к картинке поместился список победителей');
 }
 
 async function publishRafflePost(fetcher, token, post) {
@@ -67,6 +70,7 @@ async function publishRafflePost(fetcher, token, post) {
       payload = new FormData();
       payload.set('chat_id', chatId);
       payload.set('caption', post.text);
+      if (post.captionEntities?.length) payload.set('caption_entities', JSON.stringify(post.captionEntities));
       payload.set('reply_markup', JSON.stringify(markup));
       const { type, data } = post.image;
       payload.set('photo', new Blob([Buffer.from(data, 'base64')], { type }), 'raffle.' + type.split('/')[1]);

@@ -185,7 +185,7 @@ test('режим ретранслятора: апдейты через /api/tg/r
     data.tgAdmins = [4242];
     store.set(dbKey, JSON.stringify(data));
     const plannedAuth = { Authorization: 'Bearer ' + (await post('/api/admin/login', { password: 'adminpw' })).data.token };
-    const resultsDraft = { ...draft, kind: 'results', buttons: [], text: 'Итоги с картинкой' };
+    const resultsDraft = { ...draft, kind: 'results', buttons: [], text: '🎄 Итоги с картинкой\n\nСпасибо за участие!' };
     const open = (id) => post('/api/tg/relay', { update: { message: { chat: { id, type: 'private' }, from: { id }, text: '/start raffle_results' } } }, relay);
     assert.match((await open(88)).data.out[0].text, /ещё не готовы/);
     assert.equal((await post(editor, resultsDraft, plannedAuth)).status, 409);
@@ -213,7 +213,18 @@ test('режим ретранслятора: апдейты через /api/tg/r
     assert.equal(scheduledPosts.length, 1);
     assert.deepEqual(scheduledPosts[0].buttons, [{ text: 'Проверить результаты', url: 'https://t.me/kofesanta_bot?start=raffle_results' }]);
     assert.equal(scheduledPosts[0].image.type, 'image/png');
-    assert.match(scheduledPosts[0].text, /^Итоги с картинкой\n\nВыигравшие номерки — (?:№42, №57|№57, №42)\.$/);
+    assert.match(scheduledPosts[0].text, /^🎄 Итоги с картинкой\n\nСпасибо за участие!\n\n1\. (?:Анна №42\n2\. Иван №57|Иван №57\n2\. Анна №42)$/);
+    assert.deepEqual(scheduledPosts[0].captionEntities, [{ type: 'bold', offset: 0, length: '🎄 Итоги с картинкой'.length }]);
+    const { publishRafflePost } = require('../cloud/raffle-post.js');
+    let photoRequest;
+    await publishRafflePost(async (requestUrl, request) => {
+      if (requestUrl.endsWith('/getChat')) return { json: async () => ({ ok: true, result: { id: -1001, type: 'channel' } }) };
+      assert.match(requestUrl, /\/sendPhoto$/);
+      photoRequest = request.body;
+      return { json: async () => ({ ok: true, result: { message_id: 7 } }) };
+    }, 'test', scheduledPosts[0]);
+    assert.equal(photoRequest.get('caption'), scheduledPosts[0].text);
+    assert.deepEqual(JSON.parse(photoRequest.get('caption_entities')), scheduledPosts[0].captionEntities);
     await post(worker, { id: scheduledPosts[0].id, status: 'published', url }, relay);
     const published = await h({ httpMethod: 'GET', url: editor, headers: plannedAuth }, ctx);
     assert.deepEqual(JSON.parse(published.body).post, { id: planned.id, channel: planned.channel, status: 'published', url, plannedAt: deadline + 60000, drawCount: 2 });

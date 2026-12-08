@@ -108,12 +108,12 @@ async function finalizeScheduledRaffle(token, ctx, bot, count) {
     const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
     if (!stored?.etag) throw new core.SantaError(503, 'База розыгрыша недоступна');
     const db = core.ensure(stored.post);
-    if (db.raffle?.draw) return db.raffle.draw.winners.map(({ number }) => number);
+    if (db.raffle?.draw) return core.rafflePublicResults(db).winners;
     const n0 = db.notifications.length;
     core.handle(db, { ...ctx, isAdmin: true }, 'POST', '/api/admin/raffle/draw', { count });
     queueOut(db, bot.pushNotifications(db, db.notifications.slice(n0), null));
     if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) {
-      return db.raffle.draw.winners.map(({ number }) => number);
+      return core.rafflePublicResults(db).winners;
     }
   }
   throw new core.SantaError(503, 'База обновляется');
@@ -128,12 +128,12 @@ async function claimRafflePost(token, ctx, bot) {
   if (current.post.kind === 'results' || current.post.plannedAt) {
     try {
       const { kind, plannedAt, drawCount } = current.post;
-      const numbers = plannedAt
+      const winners = plannedAt
         ? await finalizeScheduledRaffle(token, ctx, bot, drawCount)
-        : (await loadDb(token)).raffle?.draw?.winners.map(({ number }) => number);
+        : core.rafflePublicResults(await loadDb(token))?.winners;
       if (kind === 'results') {
-        if (numbers?.length !== drawCount) throw new core.SantaError(400, 'Число победителей изменилось. Проверьте итоги перед публикацией');
-        next.text = raffleResultsCaption(current.post, numbers);
+        if (winners?.length !== drawCount) throw new core.SantaError(400, 'Число победителей изменилось. Проверьте итоги перед публикацией');
+        Object.assign(next, raffleResultsCaption(current.post, winners));
       }
     } catch (e) {
       if (e instanceof core.SantaError && e.status === 400) {
