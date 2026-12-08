@@ -1159,6 +1159,29 @@
       notify(db, ctx, u.id, `🎁 Итоги розыгрыша Тайного Санты\nВыигравшие номерки: ${numbers}${overflow}\n\n${outcome}`, 'success');
     }
   }
+  function raffleWinnerName(db, ticket) {
+    const name = firstName(db.users.find((u) => u.id === ticket.uid)?.name);
+    return /^\p{L}[\p{L}'’\u002D]*$/u.test(name) ? name : 'Участник';
+  }
+
+  function rafflePublicResults(db, uid) {
+    const draw = db.raffle?.draw;
+    if (!draw) return null;
+    return {
+      winners: draw.winners.map((winner) => ({ number: winner.number, name: winner.publicName || raffleWinnerName(db, winner) })),
+      own: draw.winners.find((winner) => uid && winner.uid === uid) || null,
+    };
+  }
+
+  function requestRafflePrize(db, ctx, uid) {
+    const winner = db.raffle?.draw?.winners.find((ticket) => uid && ticket.uid === uid);
+    if (!winner) return 'unavailable';
+    if (winner.prizeRequestedAt != null) return 'already';
+    winner.prizeRequestedAt = ctx.now();
+    notify(db, ctx, ADMINS, `Победитель с номерком №${winner.number} хочет забрать приз. Свяжитесь с ним из списка победителей в админке.`, 'admin-log', 'raffle-prize-request');
+    return 'sent';
+  }
+
   function raffleShipments(db, uid) {
     const users = new Set(db.users.filter((u) => !u.banned && (uid == null || u.id === uid)).map((u) => u.id));
     return db.pairs.filter((p) => users.has(p.santaId) && raffleShipment(db, p));
@@ -1273,7 +1296,9 @@
       deadline: RAFFLE_DEADLINE - 1, resultsDay: RAFFLE_RESULTS_DAY, announcement: raffle?.announcement || null, byRound, participants,
       tickets: tickets.length,
       eligible: new Set(tickets.map((t) => t.uid)).size,
-      draw: raffle && raffle.draw ? { at: raffle.draw.at, winners: raffle.draw.winners.map((t) => ({ number: t.number, round: t.round, nick: nick(db, t.uid) })) } : null };
+      draw: raffle && raffle.draw ? { at: raffle.draw.at, winners: raffle.draw.winners.map((t) => ({
+        number: t.number, round: t.round, nick: nick(db, t.uid), prizeRequested: t.prizeRequestedAt != null,
+      })) } : null };
   }
 
   const pairOfWave = (db, uid, side, n) => db.pairs.find((p) => p[side] === uid && pairRound(p) === n && published(db, n));
@@ -1631,7 +1656,7 @@
         const winners = [];
         for (let i = 0; i < count; i++) {
           const ticket = pool[Math.floor(ctx.random() * pool.length)];
-          winners.push(ticket);
+          winners.push({ ...ticket, publicName: raffleWinnerName(db, ticket) });
           pool = pool.filter((t) => t.uid !== ticket.uid);
         }
         raffle.draw = { at: ctx.now(), winners };
@@ -2183,5 +2208,5 @@
     }
   }
 
-  return { handle, raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
+  return { handle, raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, rafflePublicResults, requestRafflePrize, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
 });
