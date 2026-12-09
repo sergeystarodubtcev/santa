@@ -1,0 +1,50 @@
+name: Verify the Santa report reminder button without sending
+on:
+  push:
+    branches: [codex/santa-admin-verify]
+    paths: [.github/workflows/santa-report-reminder-verify.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const { createHash } = require('node:crypto');
+          const base = 'https://santa.speccof.ru';
+          const secret = createHash('sha256').update(process.env.TG_BOT_TOKEN).digest('hex').slice(0, 32);
+          async function request(path, body) {
+            const response = await fetch(base + path, {
+              method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relay-Secret': secret },
+              body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+            });
+            if (!response.ok) throw new Error(path + ' returned ' + response.status);
+            return response.json();
+          }
+          (async () => {
+            const watched = await request('/api/tg/watch', { test: true });
+            const admin = watched.out[0]?.chat_id;
+            assert.ok(Number.isSafeInteger(admin));
+            const chat = { id: admin, type: 'private' };
+            const from = { id: admin };
+            const report = await request('/api/tg/relay', { update: { message: { chat, from, text: '/report' } } });
+            assert.match(report.out[0].text, /Должны отправить: /);
+            const button = report.out[0].reply_markup.inline_keyboard.flat().find(({ text }) => text.includes('Выслать напоминания'));
+            assert.ok(button);
+            const preview = await request('/api/tg/relay', { update: { callback_query: {
+              id: 'report-reminder-preview-check', from, data: button.callback_data,
+              message: { chat, message_id: 900000000, text: '📋 Отчёт Тайного Санты' },
+            } } });
+            const panel = preview.out.find((message) => message.method === 'editMessageText');
+            assert.ok(panel.reply_markup.inline_keyboard.flat().some(({ callback_data }) => callback_data === 'report:send:0'));
+            const numbers = panel.text.match(/Участников: (\d+)\. В Telegram: (\d+)\. Только в личном кабинете: (\d+)/)
+              ?.slice(1).map(Number);
+            assert.ok(numbers && numbers[0] > 0 && numbers[0] === numbers[1] + numbers[2]);
+            console.log('SANTA_REMINDER_PREVIEW=' + JSON.stringify(numbers));
+          })().catch((e) => { console.error(e.message); process.exitCode = 1; });
+          JS
