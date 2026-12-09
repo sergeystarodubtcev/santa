@@ -1513,14 +1513,15 @@
     };
   }
 
-  function giftProgress(db) {
+  function shipmentProgress(waves, pairs) {
     const empty = () => ({ drawn: 0, noAck: 0, notSent: 0, sent: 0, received: 0 });
     const totals = empty();
-    const byWave = Object.fromEntries(db.waves.map((wave) => [wave.n, empty()]));
+    const byWave = Object.fromEntries(waves.map((wave) => [wave.n, empty()]));
+    const confirmedRounds = new Set(waves.filter((wave) => wave.confirmedAt).map((wave) => wave.n));
     const pending = [];
-    for (const pair of db.pairs) {
+    for (const pair of pairs) {
       const round = pairRound(pair);
-      if (!published(db, round)) continue;
+      if (!confirmedRounds.has(round)) continue;
       const notSent = pair.status === 'assigned';
       const noAck = notSent && !pair.ackAt;
       for (const counts of [totals, byWave[round]]) {
@@ -1532,7 +1533,11 @@
       }
       if (notSent) pending.push({ uid: pair.santaId, round, noAck });
     }
-    return { totals, byWave, pending, participants: activeParticipants(db).length };
+    return { totals, byWave, pending };
+  }
+
+  function giftProgress(db) {
+    return { ...shipmentProgress(db.waves, db.pairs), participants: activeParticipants(db).length };
   }
 
   function adminStateRaw(db) {
@@ -2233,5 +2238,5 @@
     }
   }
 
-  return { handle, giftProgress, raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, rafflePublicResults, requestRafflePrize, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
+  return { handle, giftProgress, shipmentProgress, raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, rafflePublicResults, requestRafflePrize, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
 });

@@ -1455,15 +1455,20 @@
     if (host.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
     const s = state.stats;
     const w = wave();
+    const fallback = state.giftProgress ? null : SantaCore.shipmentProgress(state.waves, state.pairs);
+    const waveProgress = (record) => record.giftProgress ?? fallback?.byWave[record.n];
     const last = (state.waves || [])[state.waves.length - 1];
     const isFinal = last && last.n >= SantaCore.FINAL_WAVE;
     const canNew = last && !isFinal && last.status !== 'open' && last.status !== 'drawing';
     if (!w) {
-      giftTiles(s.participants, state.giftProgress, true);
-      const rows = (state.waves || []).map((x) => `<tr class="ws-row" data-ws="${x.n}">
+      giftTiles(s.participants, state.giftProgress ?? fallback.totals, true);
+      const rows = (state.waves || []).map((x) => {
+        const progress = waveProgress(x);
+        return `<tr class="ws-row" data-ws="${x.n}">
         <td><b>🌊 ${x.n}</b></td><td>${fd(x.start)} — ${fd(x.end)}</td><td><span class="status ${stCls(x.status)}">${WST[x.status]}</span></td>
         <td>${x.members}${x.invited ? `<small>⏳ ждут подтверждения: ${x.invited}</small>` : ''}${x.pending ? `<small>⏳ модерация: ${x.pending}</small>` : ''}</td>
-        <td>${x.confirmedAt ? (x.giftProgress?.noAck ?? x.noAck) : '—'}</td><td>${x.confirmedAt ? `<b class="${x.giftProgress?.notSent ? 'bad' : ''}">${x.giftProgress?.notSent ?? x.notSent}</b>` : '—'}</td><td>${x.confirmedAt ? (x.giftProgress?.sent ?? x.sent + x.received) : '—'}</td><td>${x.confirmedAt ? x.received : '—'}</td><td>${x.failed || '—'}</td></tr>`).join('');
+        <td>${x.confirmedAt ? progress.noAck : '—'}</td><td>${x.confirmedAt ? `<b class="${progress.notSent ? 'bad' : ''}">${progress.notSent}</b>` : '—'}</td><td>${x.confirmedAt ? progress.sent : '—'}</td><td>${x.confirmedAt ? progress.received : '—'}</td><td>${x.failed || '—'}</td></tr>`;
+      }).join('');
       const drafts = (state.waves || []).filter((x) => x.status === 'drawing').map((x) => `<div class="wd"><span class="draft-note">🎲 <b>Волна ${x.n}</b>: пары готовы (${x.pairs}), участники их ещё не видят — <a href="#" data-ws="${x.n}">откройте волну</a>, проверьте и подтвердите.</span></div>`).join('');
       const details = drafts + (state.waves || []).filter((x) => x.pairs && x.confirmedAt).map((x) => {
         const ps = wavePairs(x.n);
@@ -1486,7 +1491,7 @@
       return;
     }
     const ps = wavePairs(w.n);
-    giftTiles(w.members, w.giftProgress, false, Date.parse(w.end) < Date.now());
+    giftTiles(w.members, waveProgress(w), false, Date.parse(w.end) < Date.now());
     const info = w.status === 'drawing'
       ? `<span class="draft-note">🎲 Жеребьёвка проведена ${FX.fmtDateTime(w.drawnAt)}: <b>${ps.length}</b> ${SantaCore.plural(ps.length, 'пара', 'пары', 'пар')}. <b>Участники их пока не видят.</b> Проверьте пары ниже: кнопка 🔄 у Санты меняет ему получателя, у получателя — Санту (случайная замена, без повторов и «самому себе»). Когда всё устроит — нажмите «✅ Подтвердить жеребьёвку».</span>`
       : w.drawnAt
