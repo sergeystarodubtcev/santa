@@ -1446,6 +1446,10 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
   function tiles(list) { $('[data-tiles]').innerHTML = list.map(([v, l, cls]) => `<div class="card tile ${cls || ''}"><b>${v}</b><span>${l}</span></div>`).join(''); }
+  function giftTiles(participants, { drawn = 0, notSent = 0, sent = 0, received = 0 } = {}, acrossWaves = false, overdue = false) {
+    tiles([[participants, 'Всего участников'], [drawn, acrossWaves ? 'Участий в жеребьёвках' : 'Участвуют в жеребьёвке'],
+      [notSent, 'Не отправили', notSent && overdue ? 'tile-bad' : ''], [sent, 'Отправили'], [received, 'Получили']]);
+  }
   function renderWavePanel() {
     const host = $('[data-wave-panel]');
     if (host.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
@@ -1455,17 +1459,17 @@
     const isFinal = last && last.n >= SantaCore.FINAL_WAVE;
     const canNew = last && !isFinal && last.status !== 'open' && last.status !== 'drawing';
     if (!w) {
-      tiles([[s.users, 'аккаунтов'], [s.approved, 'одобрено'], [s.pending, 'ждут модерации'], [s.banned, 'в чёрном списке'], [s.sent, 'отправили'], [s.received, 'получили']]);
+      giftTiles(s.participants, state.giftProgress, true);
       const rows = (state.waves || []).map((x) => `<tr class="ws-row" data-ws="${x.n}">
         <td><b>🌊 ${x.n}</b></td><td>${fd(x.start)} — ${fd(x.end)}</td><td><span class="status ${stCls(x.status)}">${WST[x.status]}</span></td>
         <td>${x.members}${x.invited ? `<small>⏳ ждут подтверждения: ${x.invited}</small>` : ''}${x.pending ? `<small>⏳ модерация: ${x.pending}</small>` : ''}</td>
-        <td>${x.pairs ? x.noAck : '—'}</td><td>${x.pairs ? `<b class="${x.notSent ? 'bad' : ''}">${x.notSent}</b>` : '—'}</td><td>${x.pairs ? x.sent : '—'}</td><td>${x.pairs ? x.received : '—'}</td><td>${x.failed || '—'}</td></tr>`).join('');
+        <td>${x.confirmedAt ? (x.giftProgress?.noAck ?? x.noAck) : '—'}</td><td>${x.confirmedAt ? `<b class="${x.giftProgress?.notSent ? 'bad' : ''}">${x.giftProgress?.notSent ?? x.notSent}</b>` : '—'}</td><td>${x.confirmedAt ? (x.giftProgress?.sent ?? x.sent + x.received) : '—'}</td><td>${x.confirmedAt ? x.received : '—'}</td><td>${x.failed || '—'}</td></tr>`).join('');
       const drafts = (state.waves || []).filter((x) => x.status === 'drawing').map((x) => `<div class="wd"><span class="draft-note">🎲 <b>Волна ${x.n}</b>: пары готовы (${x.pairs}), участники их ещё не видят — <a href="#" data-ws="${x.n}">откройте волну</a>, проверьте и подтвердите.</span></div>`).join('');
       const details = drafts + (state.waves || []).filter((x) => x.pairs && x.confirmedAt).map((x) => {
-        const ps = wavePairs(x.n).filter((p) => !p.failed);
+        const ps = wavePairs(x.n);
         const noAck = ps.filter((p) => p.status === 'assigned' && !p.ackAt).map((p) => p.santaId);
         const notSent = ps.filter((p) => p.status === 'assigned').map((p) => p.santaId);
-        const notGot = ps.filter((p) => p.status === 'sent').map((p) => p.recipientId);
+        const notGot = ps.filter((p) => p.status === 'sent' && !p.failed).map((p) => p.recipientId);
         const line = (label, ids, cls) => (ids.length ? `<div class="wd-line ${cls || ''}"><span>${label} (${ids.length}):</span> ${nicks(ids).join(' ')}</div>` : '');
         return `<div class="wd"><b>🌊 Волна ${x.n}</b> <span class="muted">· отправка до ${fd(x.end)}${Date.parse(x.end) < Date.now() ? ' — <span class="bad">срок прошёл</span>' : ''}</span>
           ${line('🤷 не подтвердили, что собирают', noAck)}${line('📦 не отправили', notSent, Date.parse(x.end) < Date.now() ? 'bad' : '')}${line('🎁 не отметили получение', notGot)}
@@ -1473,6 +1477,7 @@
       }).join('');
       const wl = (state.wave2 || []).filter((x) => x.status === 'waiting');
       host.innerHTML = `<h3>📊 Все волны</h3>
+        <p class="muted">Всего участников считаем по анкетам. Участия и подарки считаем отдельно по каждой волне с подтверждённой жеребьёвкой. «Отправили» включает подарки, которые уже получили.</p>
         <div class="table-wrap"><table class="waves-table"><thead><tr><th>Волна</th><th>Отправка</th><th>Статус</th><th>Участников</th><th>🤷 не подтв.</th><th>📦 не отпр.</th><th>🚚 отпр.</th><th>✅ получ.</th><th>😢</th></tr></thead><tbody>${rows}</tbody></table></div>
         <p class="muted" style="font-size:13px">Нажмите на волну, чтобы открыть её админку. Ники должников удобно скопировать в «📣 Уведомления → 📋 Список для общего чата».</p>
         ${details || '<p class="muted">Жеребьёвок ещё не было — здесь появится, кто что не сделал.</p>'}
@@ -1481,7 +1486,7 @@
       return;
     }
     const ps = wavePairs(w.n);
-    tiles([[w.members, 'участников'], [w.n === 1 ? w.pending : w.invited, w.n === 1 ? 'ждут модерации' : 'ждут подтверждения'], [w.pairs ? w.noAck : '—', '🤷 не подтвердили'], [w.pairs ? w.notSent : '—', '📦 не отправили', w.notSent && Date.parse(w.end) < Date.now() ? 'tile-bad' : ''], [w.sent, '🚚 отправили'], [w.received, '✅ получили']]);
+    giftTiles(w.members, w.giftProgress, false, Date.parse(w.end) < Date.now());
     const info = w.status === 'drawing'
       ? `<span class="draft-note">🎲 Жеребьёвка проведена ${FX.fmtDateTime(w.drawnAt)}: <b>${ps.length}</b> ${SantaCore.plural(ps.length, 'пара', 'пары', 'пар')}. <b>Участники их пока не видят.</b> Проверьте пары ниже: кнопка 🔄 у Санты меняет ему получателя, у получателя — Санту (случайная замена, без повторов и «самому себе»). Когда всё устроит — нажмите «✅ Подтвердить жеребьёвку».</span>`
       : w.drawnAt

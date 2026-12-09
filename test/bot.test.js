@@ -120,6 +120,46 @@ function drawnDb() {
   return { db, ids, n0 };
 }
 
+test('отчёт организатора считает подарки и долг отдельно по подтверждённым волнам', () => {
+  const { db, ids } = drawnDb();
+  const first = db.pairs.find((pair) => pair.santaId === ids[0]);
+  db.pairs.find((pair) => pair.santaId === ids[1]).status = 'sent';
+  db.pairs.find((pair) => pair.santaId === ids[2]).status = 'received';
+  db.waves.push({ ...db.waves[0], n: 2 }, { ...db.waves[0], n: 3, confirmedAt: null, status: 'drawing' });
+  db.pairs.push({ ...first, round: 2, failed: true }, { ...first, round: 3 });
+  const state = site(db, 'GET', '/api/admin/state', null, { isAdmin: true });
+  assert.deepEqual(state.giftProgress, { drawn: 4, noAck: 2, notSent: 2, sent: 2, received: 1 });
+  assert.equal(state.stats.participants, 3);
+  assert.equal(state.waves[2].giftProgress.drawn, 0);
+
+  const report = msg(db, 999, '/report');
+  assert.equal(report.out.length, 1);
+  assert.match(texts(report), /Всего участников: 3\nУчастий в жеребьёвках: 4\nДолжны отправить: 2\nОтправили: 2 · Получили: 1/);
+  const lists = [...texts(report).matchAll(/<blockquote expandable>([\s\S]*?)<\/blockquote>/g)].map((match) => match[1]);
+  assert.deepEqual(lists, Array(2).fill('@santa_user0 · волна 1\n@santa_user0 · волна 2'));
+  assert.match(texts(press(db, 999, 'report:0')), /Должны отправить: 2/);
+  assert.match(texts(msg(db, 300, '/report')), /^Отчёт доступен организаторам\.$/);
+  assert.doesNotMatch(texts(press(db, 300, 'report:0')), /santa_user0/);
+});
+
+test('длинный отчёт листается в одном сообщении и сохраняет строки', () => {
+  const { db, ids } = drawnDb();
+  for (let i = 0; i < 180; i++) {
+    const uid = 'report-user-' + i;
+    db.users.push({ id: uid, name: 'Участник', tg: 'example_long_username_' + i });
+    db.pairs.push({ santaId: uid, recipientId: ids[0], round: 1, status: 'assigned' });
+  }
+  const report = msg(db, 999, '/report').out[0];
+  assert.ok(report.text.length < 4096);
+  const next = report.reply_markup.inline_keyboard[0].find((button) => button.text === 'Далее →');
+  assert.equal(next.callback_data, 'report:1');
+  const edited = press(db, 999, next.callback_data, {}, { message_id: 559, text: '📋 Отчёт Тайного Санты' })
+    .out.find((item) => item.method === 'editMessageText');
+  assert.equal(edited.message_id, 559);
+  assert.ok(edited.text.length < 4096);
+  assert.match(edited.text, /<blockquote expandable>/);
+});
+
 test('после жеребьёвки: уведомление с кнопкой «Узнать кому», отправка и «Вам подарок от Деда Мороза»', () => {
   const { db, ids, n0 } = drawnDb();
   const pushed = bot.pushNotifications(db, db.notifications.slice(n0), null);

@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
-const { createBot, imgSig } = require('./bot.js');
+const { createBot, imgSig, isReportUpdate } = require('./bot.js');
 const { raffleMembership, raffleSubscriptionFor, raffleJoinedUser } = require('./raffle-membership.js');
 const { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption } = require('./raffle-post.js');
 
@@ -673,7 +673,8 @@ module.exports.handler = async function handler(event, context) {
         return reply(200, await relayRafflePrize(token, makeCtx(auth, null), bot, body.update));
       }
       const db = await loadDb(token);
-      if (path === '/api/tg/relay' && /^\/start(?:@\w+)?\s+raffle_results\s*$/.test(body.update?.message?.text?.trim() || '')) {
+      if (path === '/api/tg/relay' && (isReportUpdate(body.update)
+          || /^\/start(?:@\w+)?\s+raffle_results\s*$/.test(body.update?.message?.text?.trim() || ''))) {
         return reply(200, { out: bot.handleUpdate(db, makeCtx(auth, null), body.update).out });
       }
       let out = [];
