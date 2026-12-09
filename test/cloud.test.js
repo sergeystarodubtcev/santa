@@ -167,6 +167,26 @@ test('режим ретранслятора: апдейты через /api/tg/r
 
   const dbKey = '/santa-test/data/db.json';
   const previousDb = store.get(dbKey);
+  try {
+    const data = JSON.parse(previousDb);
+    const sender = data.users.find((u) => u.tgChatId === 88);
+    Object.assign(data.waves.find((wave) => wave.n === 1), { status: 'drawn', confirmedAt: Date.now() });
+    data.pairs = [{ santaId: sender.id, recipientId: 'recipient', round: 1, status: 'assigned' }];
+    data.tgAdmins = [4242];
+    store.set(dbKey, JSON.stringify(data));
+    const confirmReminder = () => post('/api/tg/relay', { update: { callback_query: {
+      id: 'report-confirmation', from: { id: 4242 }, data: 'report:send:0',
+      message: { chat: { id: 4242, type: 'private' }, text: '📣 Напоминания Тайного Санты', message_id: 804 },
+    } } }, relay);
+    const choices = await Promise.all([confirmReminder(), confirmReminder()]);
+    assert.equal(choices.filter((choice) => choice.data.out.some((item) => item.method === 'editMessageText')).length, 1);
+    assert.equal(choices.filter((choice) => /уже поставлены/.test(choice.data.out[0].text)).length, 1);
+    assert.ok(choices.every((choice) => choice.data.out.every((item) => item.chat_id == null || item.chat_id === 4242)));
+    const telegram = (await post('/api/tg/outbox', {}, relay)).data.out.filter((item) => item.chat_id === 88);
+    assert.equal(telegram.length, 1);
+    assert.match(telegram[0].text, /не отправлен 1 подарок/);
+  } finally { store.set(dbKey, previousDb); }
+
   const realNow = Date.now;
   const deadline = Date.parse('2026-12-10T23:59:00+03:00');
   try {

@@ -1531,13 +1531,42 @@
         if (noAck) counts.noAck++;
         if (pair.status === 'received') counts.received++;
       }
-      if (notSent) pending.push({ uid: pair.santaId, round, noAck });
+      if (notSent) pending.push({ uid: pair.santaId, round, noAck, failed: !!pair.failed });
     }
     return { totals, byWave, pending };
   }
 
   function giftProgress(db) {
     return { ...shipmentProgress(db.waves, db.pairs), participants: activeParticipants(db).length };
+  }
+
+  function reportReminderTargets(db, pending = giftProgress(db).pending) {
+    const closedRounds = new Set(db.waves.filter((wave) => wave.status === 'closed').map((wave) => wave.n));
+    const roundsByUser = new Map();
+    for (const { uid, round, failed } of pending) {
+      if (failed || closedRounds.has(round)) continue;
+      if (!roundsByUser.has(uid)) roundsByUser.set(uid, new Set());
+      roundsByUser.get(uid).add(round);
+    }
+    return db.users.filter((user) => !user.banned && roundsByUser.has(user.id))
+      .map((user) => ({ user, count: roundsByUser.get(user.id).size }));
+  }
+
+  const reportReminderSent = (db, chatId, messageId) =>
+    Number.isSafeInteger(messageId) && (db.tgReportReminders?.[chatId] || 0) >= messageId;
+
+  function queueReportReminders(db, ctx, chatId, messageId) {
+    if (!Number.isSafeInteger(messageId) || messageId <= 0 || reportReminderSent(db, chatId, messageId)) return null;
+    const targets = reportReminderTargets(db);
+    for (const { user, count } of targets) {
+      const gift = count + ' ' + plural(count, 'подарок', 'подарка', 'подарков');
+      const text = count === 1
+        ? `Привет, ${firstName(user.name)}! У тебя ещё не отправлен ${gift}. Пожалуйста, отправь его вовремя. Твой подарок ждут 🙂`
+        : `Привет, ${firstName(user.name)}! У тебя ещё не отправлено ${gift}. Пожалуйста, отправь их вовремя. Твои подарки ждут 🙂`;
+      notify(db, ctx, user.id, text, 'info', 'report-reminder');
+    }
+    if (targets.length) (db.tgReportReminders ||= {})[chatId] = messageId;
+    return targets;
   }
 
   function adminStateRaw(db) {
@@ -2238,5 +2267,5 @@
     }
   }
 
-  return { handle, giftProgress, shipmentProgress, raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, rafflePublicResults, requestRafflePrize, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
+  return { handle, giftProgress, shipmentProgress, reportReminderTargets, reportReminderSent, queueReportReminders, raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, rafflePublicResults, requestRafflePrize, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
 });
