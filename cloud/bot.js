@@ -45,8 +45,12 @@ const SKIP_BTN = ib([[['Пропустить →', 'skip']]]);
 const W2_BTN = ib([[['✅ Да, участвую в новой волне', 'w2:yes']], [['🙅 Нет, не буду', 'w2:no']]]);
 const REPORT_COMMAND = /^\/report(?:@\w+)?$/i;
 const REPORT_PAGE = /^report:\d+$/;
+const REPORT_REMINDER = /^report:(remind|send):(\d+)$/;
+const REPORT_TITLE = '📋 Отчёт Тайного Санты';
+const REPORT_REMINDER_TITLE = '📣 Напоминания Тайного Санты';
 const isReportUpdate = (update) => REPORT_COMMAND.test(update?.message?.text?.trim() || '')
-  || REPORT_PAGE.test(update?.callback_query?.data || '');
+  || /^(?:report:\d+|report:remind:\d+)$/.test(update?.callback_query?.data || '');
+const isReportReminderSend = (update) => /^report:send:\d+$/.test(update?.callback_query?.data || '');
 
 function createBot({ core, secret, siteUrl, username }) {
   const sign = (s) => crypto.createHmac('sha256', secret).update('tg:' + s).digest('base64url').slice(0, 16);
@@ -205,7 +209,7 @@ function createBot({ core, secret, siteUrl, username }) {
     out.push({ chat_id: chatId, text: lines.join('\n'), reply_markup: ib(rows) });
   }
 
-  function admReport(db, out, chatId, page = 0, messageId) {
+  function admReport(db, out, chatId, page = 0, messageId, footer) {
     const { totals, pending, participants } = core.giftProgress(db);
     const users = new Map(db.users.map((user) => [user.id, user]));
     const rows = pending.map(({ uid, round, noAck }) => {
@@ -245,13 +249,42 @@ function createBot({ core, secret, siteUrl, username }) {
       pages[pages.length - 1] += block();
     }
     const index = Math.min(Math.max(0, page), pages.length - 1);
-    const buttons = [];
-    if (index > 0) buttons.push(['← Назад', 'report:' + (index - 1)]);
-    if (index < pages.length - 1) buttons.push(['Далее →', 'report:' + (index + 1)]);
-    out.push({ chat_id: chatId, text: pages[index],
-      ...(buttons.length || messageId ? { reply_markup: ib(buttons.length ? [buttons] : []) } : {}),
+    const nav = [];
+    if (index > 0) nav.push(['← Назад', 'report:' + (index - 1)]);
+    if (index < pages.length - 1) nav.push(['Далее →', 'report:' + (index + 1)]);
+    const buttons = nav.length ? [nav] : [];
+    if (!core.reportReminderSent(db, chatId, messageId) && core.reportReminderTargets(db, pending).length) {
+      buttons.push([['📣 Выслать напоминания', 'report:remind:' + index]]);
+    }
+    out.push({ chat_id: chatId, text: pages[index] + (footer ? '\n\n' + footer : ''),
+      ...(buttons.length || messageId ? { reply_markup: ib(buttons) } : {}),
       ...(messageId ? { method: 'editMessageText', message_id: messageId, parse_mode: 'HTML' } : {}),
     });
+  }
+
+  function admReportReminder(db, ctx, out, chatId, message, action, page) {
+    const id = message.message_id;
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    if (core.reportReminderSent(db, chatId, id)) {
+      out[0].text = 'Напоминания из этого отчёта уже поставлены в очередь.';
+      return;
+    }
+    if (action === 'remind' && message.text?.startsWith(REPORT_TITLE)) {
+      const targets = core.reportReminderTargets(db);
+      if (!targets.length) { out[0].text = 'Активных отправок для напоминания больше нет.'; return; }
+      const telegramCount = targets.filter(({ user }) => user.tgChatId && noticeOn(userNotices(db, user.id), 'broadcasts')).length;
+      out.push({ method: 'editMessageText', chat_id: chatId, message_id: id, parse_mode: 'HTML',
+        text: REPORT_REMINDER_TITLE + `\n\nУчастников: ${targets.length}. В Telegram: ${telegramCount}. Только в личном кабинете: ${targets.length - telegramCount}.\n\nКаждый получит одно напоминание с числом своих неотправленных подарков.`,
+        reply_markup: ib([[['✅ Отправить', 'report:send:' + page]], [['← К отчёту', 'report:' + page]]]),
+      });
+    } else if (action === 'send' && message.text?.startsWith(REPORT_REMINDER_TITLE)) {
+      const targets = core.queueReportReminders(db, ctx, chatId, id);
+      const telegramCount = targets.filter(({ user }) => user.tgChatId && noticeOn(userNotices(db, user.id), 'broadcasts')).length;
+      const footer = targets.length
+        ? `✅ Напоминания поставлены в очередь. В Telegram: ${telegramCount}. Только в личном кабинете: ${targets.length - telegramCount}.`
+        : 'Активных отправок для напоминания больше нет.';
+      admReport(db, out, chatId, page, id, footer);
+    }
   }
   function admList(db, ctx, out, chatId, cat, n) {
     const st = admState(db, ctx);
@@ -1796,7 +1829,11 @@ function createBot({ core, secret, siteUrl, username }) {
         confirmGiftReceipt(db, ctx, out, chatId, u0, Number(mentioned?.[1] || mentioned?.[2]) || undefined, msg, d);
       } else if (REPORT_PAGE.test(d) && isAdmin(db, chatId) && from.id === chatId) {
         const page = Number(d.split(':')[1]);
-        admReport(db, out, chatId, page, msg.text?.startsWith('📋 Отчёт Тайного Санты') ? msg.message_id : undefined);
+        const fromReport = msg.text?.startsWith(REPORT_TITLE) || msg.text?.startsWith(REPORT_REMINDER_TITLE);
+        admReport(db, out, chatId, page, fromReport ? msg.message_id : undefined);
+      } else if (REPORT_REMINDER.test(d) && isAdmin(db, chatId) && from.id === chatId) {
+        const [, action, page] = d.match(REPORT_REMINDER);
+        admReportReminder(db, ctx, out, chatId, msg, action, Number(page));
       } else if (d.startsWith('adm:') && isAdmin(db, chatId)) {
         const panel = supportPanelOf(msg);
         const navigating = panel && ADM_NAV.has(d.split(':')[1]);
@@ -2116,7 +2153,8 @@ function createBot({ core, secret, siteUrl, username }) {
         if (u.tgChatId) out.push({ method: 'raffleCheck', chat_id: u.tgChatId });
         continue;
       }
-      if (u.tgChatId && (u.id !== exceptUid || n.action === 'raffle-invite') && (!n.broadcastId || n.direct || noticeOn(userNotices(db, u.id), 'broadcasts'))) {
+      const reportReminder = n.action === 'report-reminder';
+      if (u.tgChatId && (u.id !== exceptUid || reportReminder) && (!(n.broadcastId || reportReminder) || n.direct || noticeOn(userNotices(db, u.id), 'broadcasts'))) {
         const gift = n.giftRound && n.action === 'gift' && db.pairs.find((pair) => pair.recipientId === u.id && core.pairRound(pair) === n.giftRound);
         const giftButton = gift && ib([[gift.status === 'received' ? giftStatusButton('r', { round: n.giftRound })
           : ['🎉 Подтвердить получение', 'received:' + n.giftRound]]]);
@@ -2134,7 +2172,7 @@ function createBot({ core, secret, siteUrl, username }) {
           text: (n.action === 'msg' ? '' : '🔔 ') + esc(n.text),
           reply_markup: replyButton || (n.action === 'account-restored' ? ib([[['Личный кабинет', siteUrl + '/cabinet.html']]])
             : ['raffle-start', 'raffle-subscribe', 'raffle-check'].includes(n.action) ? raffleChannelButtons()
-            : n.action === 'raffle-reminder' ? ib([[['Я отправил подарок', 'sent']]])
+            : n.action === 'raffle-reminder' || reportReminder ? ib([[['Я отправил подарок', 'sent']]])
             : giftButton || (n.buttons && n.buttons.length ? notifButtons(n.buttons) : n.action === 'whom' ? WHOM_WAVE_BTN : n.action === 'gift' ? ib([[['🎉 Я получил подарок', 'gotmenu']]]) : n.action === 'wave2' ? W2_BTN : n.action === 'wavejoin' ? WAVEJOIN_BTN : undefined)),
         });
         photosOf(n).forEach((ph, i) => out.push({ method: 'sendPhoto', chat_id: u.tgChatId, photo: ph, caption: i ? undefined : n.tgCaption || '📷 Фото от вашего Тайного Санты' }));
@@ -2243,4 +2281,4 @@ function createBot({ core, secret, siteUrl, username }) {
 
 // подпись ссылки на картинку для Telegram (Telegram сам скачивает фото по ссылке)
 const imgSig = (secret, id) => crypto.createHmac('sha256', String(secret)).update('img:' + id).digest('hex').slice(0, 32);
-module.exports = { createBot, isReportUpdate, MAIN_KB, imgSig };
+module.exports = { createBot, isReportUpdate, isReportReminderSend, MAIN_KB, imgSig };

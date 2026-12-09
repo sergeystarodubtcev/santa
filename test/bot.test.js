@@ -160,6 +160,39 @@ test('длинный отчёт листается в одном сообщен�
   assert.match(edited.text, /<blockquote expandable>/);
 });
 
+test('кнопка отчёта после подтверждения ставит одно напоминание на участника, а не на волну', () => {
+  const { db, ids } = drawnDb();
+  const first = db.pairs.find((pair) => pair.santaId === ids[0]);
+  const third = db.pairs.find((pair) => pair.santaId === ids[2]);
+  third.status = 'received';
+  db.waves.push({ ...db.waves[0], n: 2 }, { ...db.waves[0], n: 3 });
+  db.pairs.push({ ...first, round: 2 }, { ...first, round: 3 }, { ...third, round: 3, status: 'assigned', failed: true });
+  db.users.find((user) => user.id === ids[1]).tgChatId = null;
+  const message = { message_id: 560, text: '📋 Отчёт Тайного Санты' };
+  const report = msg(db, 999, '/report').out[0];
+  assert.ok(report.reply_markup.inline_keyboard.flat().some((button) => button.callback_data === 'report:remind:0'));
+  const before = db.notifications.length;
+  const preview = press(db, 999, 'report:remind:0', {}, message);
+  assert.match(texts(preview), /Участников: 2\. В Telegram: 1\. Только в личном кабинете: 1/);
+  assert.equal(db.notifications.length, before);
+  const confirmation = { ...message, text: '📣 Напоминания Тайного Санты' };
+  press(db, 300, 'report:send:0', {}, confirmation);
+  assert.equal(db.notifications.length, before);
+  const sent = press(db, 999, 'report:send:0', {}, confirmation);
+  assert.match(texts(sent), /Напоминания поставлены в очередь/);
+  assert.equal(sent.out.find((item) => item.method === 'editMessageText').message_id, message.message_id);
+  const notifications = db.notifications.slice(before);
+  assert.equal(notifications.length, 2);
+  assert.match(notifications.find((notice) => notice.userId === ids[0]).text, /не отправлено 3 подарка/);
+  assert.match(notifications.find((notice) => notice.userId === ids[1]).text, /не отправлен 1 подарок/);
+  const telegram = bot.pushNotifications(db, notifications, ids[0]);
+  assert.equal(telegram.length, 1);
+  assert.equal(telegram[0].chat_id, 300);
+  assert.equal(telegram[0].reply_markup.inline_keyboard[0][0].callback_data, 'sent');
+  press(db, 999, 'report:send:0', {}, confirmation);
+  assert.equal(db.notifications.length, before + 2);
+});
+
 test('после жеребьёвки: уведомление с кнопкой «Узнать кому», отправка и «Вам подарок от Деда Мороза»', () => {
   const { db, ids, n0 } = drawnDb();
   const pushed = bot.pushNotifications(db, db.notifications.slice(n0), null);

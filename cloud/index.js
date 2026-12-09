@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
-const { createBot, imgSig, isReportUpdate } = require('./bot.js');
+const { createBot, imgSig, isReportUpdate, isReportReminderSend } = require('./bot.js');
 const { raffleMembership, raffleSubscriptionFor, raffleJoinedUser } = require('./raffle-membership.js');
 const { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption } = require('./raffle-post.js');
 
@@ -333,7 +333,7 @@ async function applyRaffleSync(token, ctx, bot, body) {
   throw new core.SantaError(409, 'База обновляется. Повторите проверку розыгрыша.');
 }
 
-async function relayRafflePrize(token, ctx, bot, update) {
+async function relayQueuedBotAction(token, ctx, bot, update) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
     if (!stored?.etag) throw new core.SantaError(503, 'База розыгрыша недоступна');
@@ -669,8 +669,8 @@ module.exports.handler = async function handler(event, context) {
 
     if (path === '/api/tg/relay' || path === '/api/tg/outbox') {
       if (!bot || !TG_RELAY_SECRET || header(event, 'x-relay-secret') !== TG_RELAY_SECRET) return reply(403, { error: 'forbidden' });
-      if (path === '/api/tg/relay' && body.update?.callback_query?.data === 'raffle:prize') {
-        return reply(200, await relayRafflePrize(token, makeCtx(auth, null), bot, body.update));
+      if (path === '/api/tg/relay' && (body.update?.callback_query?.data === 'raffle:prize' || isReportReminderSend(body.update))) {
+        return reply(200, await relayQueuedBotAction(token, makeCtx(auth, null), bot, body.update));
       }
       const db = await loadDb(token);
       if (path === '/api/tg/relay' && (isReportUpdate(body.update)
