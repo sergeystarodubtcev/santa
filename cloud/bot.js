@@ -43,6 +43,10 @@ const WAVEJOIN_BTN = ib([[['🌊 Записаться в новую волну',
 const PREFS_BTN = ib([[['☕ Кофейное', 'prefs:coffee'], ['🧸 Некофейное', 'prefs:noncoffee']], [['🎲 Удивите меня', 'prefs:any']]]);
 const SKIP_BTN = ib([[['Пропустить →', 'skip']]]);
 const W2_BTN = ib([[['✅ Да, участвую в новой волне', 'w2:yes']], [['🙅 Нет, не буду', 'w2:no']]]);
+const REPORT_COMMAND = /^\/report(?:@\w+)?$/i;
+const REPORT_PAGE = /^report:\d+$/;
+const isReportUpdate = (update) => REPORT_COMMAND.test(update?.message?.text?.trim() || '')
+  || REPORT_PAGE.test(update?.callback_query?.data || '');
 
 function createBot({ core, secret, siteUrl, username }) {
   const sign = (s) => crypto.createHmac('sha256', secret).update('tg:' + s).digest('base64url').slice(0, 16);
@@ -200,6 +204,55 @@ function createBot({ core, secret, siteUrl, username }) {
     rows.push([['🔄 Обновить', `adm:st:${w.n}`], ['📣 Рассылка', 'adm:send']]);
     out.push({ chat_id: chatId, text: lines.join('\n'), reply_markup: ib(rows) });
   }
+
+  function admReport(db, out, chatId, page = 0, messageId) {
+    const { totals, pending, participants } = core.giftProgress(db);
+    const users = new Map(db.users.map((user) => [user.id, user]));
+    const rows = pending.map(({ uid, round, noAck }) => {
+      const user = users.get(uid);
+      const label = user?.tg && !/^tg\d+$/i.test(user.tg) ? '@' + user.tg : user?.name || 'Участник без ника';
+      return { label, round, noAck };
+    }).sort((a, b) => a.round - b.round || a.label.localeCompare(b.label, 'ru'));
+    const summary = [
+      '📋 <b>Отчёт Тайного Санты</b>',
+      `Всего участников: ${participants}`,
+      `Участий в жеребьёвках: ${totals.drawn}`,
+      `Должны отправить: ${totals.notSent}`,
+      `Отправили: ${totals.sent} · Получили: ${totals.received}`,
+      `Не подтвердили участие: ${totals.noAck}`,
+      'Считаем отдельно по каждой волне.',
+    ].join('\n');
+    const pages = [summary];
+    for (const [label, entries] of [
+      ['Не подтвердили участие', rows.filter((entry) => entry.noAck)],
+      ['Не отправили', rows],
+    ]) {
+      const title = `<b>${label} (${entries.length})</b>\n`;
+      const lines = entries.length ? entries.map(({ label, round }) => `${esc(label)} · волна ${round}`) : ['Все отметились ✅'];
+      let section = [];
+      let sectionLength = 0;
+      const block = () => '\n\n' + title + '<blockquote expandable>' + section.join('\n') + '</blockquote>';
+      for (const line of lines) {
+        if (pages.at(-1).length + title.length + sectionLength + line.length + 55 > 3900) {
+          if (section.length) pages[pages.length - 1] += block();
+          pages.push(summary);
+          section = [];
+          sectionLength = 0;
+        }
+        section.push(line);
+        sectionLength += line.length + 1;
+      }
+      pages[pages.length - 1] += block();
+    }
+    const index = Math.min(Math.max(0, page), pages.length - 1);
+    const buttons = [];
+    if (index > 0) buttons.push(['← Назад', 'report:' + (index - 1)]);
+    if (index < pages.length - 1) buttons.push(['Далее →', 'report:' + (index + 1)]);
+    out.push({ chat_id: chatId, text: pages[index],
+      ...(buttons.length || messageId ? { reply_markup: ib(buttons.length ? [buttons] : []) } : {}),
+      ...(messageId ? { method: 'editMessageText', message_id: messageId, parse_mode: 'HTML' } : {}),
+    });
+  }
   function admList(db, ctx, out, chatId, cat, n) {
     const st = admState(db, ctx);
     const people = admPeople(st, cat, n);
@@ -283,7 +336,7 @@ function createBot({ core, secret, siteUrl, username }) {
   function admMenu(out, chatId, panel) {
     showSupportPanel(out, chatId, panel, '⚙️ <b>Админка Тайного Санты</b>', ib([
       [[ADM.status, 'adm:st'], [ADM.who, 'adm:search']],
-      [[ADM.inbox, 'adm:inbox']],
+      [[ADM.inbox, 'adm:inbox'], ['📋 Отчёт', 'report:0']],
       [[ADM.send, 'adm:send'], ['🛡 Модерация', 'adm:moderation']],
       [['Участник: пары и уведомления', 'adm:manage'], ['🔔 Мои уведомления', 'adm:alerts']],
       [['🎁 Розыгрыш', siteUrl + '/admin.html#raffle']],
@@ -1741,6 +1794,9 @@ function createBot({ core, secret, siteUrl, username }) {
       } else if (d === 'received') {
         const mentioned = /(?:\b([1-9]\d*)-я волна|волна\s+([1-9]\d*))/i.exec(msg.text || '');
         confirmGiftReceipt(db, ctx, out, chatId, u0, Number(mentioned?.[1] || mentioned?.[2]) || undefined, msg, d);
+      } else if (REPORT_PAGE.test(d) && isAdmin(db, chatId) && from.id === chatId) {
+        const page = Number(d.split(':')[1]);
+        admReport(db, out, chatId, page, msg.text?.startsWith('📋 Отчёт Тайного Санты') ? msg.message_id : undefined);
       } else if (d.startsWith('adm:') && isAdmin(db, chatId)) {
         const panel = supportPanelOf(msg);
         const navigating = panel && ADM_NAV.has(d.split(':')[1]);
@@ -1771,6 +1827,11 @@ function createBot({ core, secret, siteUrl, username }) {
     }
 
     // ----- команды -----
+    if (REPORT_COMMAND.test(text)) {
+      if (isAdmin(db, chatId) && from.id === chatId) admReport(db, out, chatId);
+      else out.push({ chat_id: chatId, text: 'Отчёт доступен организаторам.' });
+      return { out, actingUid };
+    }
     if (text.startsWith('/start')) {
       const startParam = text.split(/\s+/)[1] || '';
       if (startParam === 'raffle_results') {
@@ -2182,4 +2243,4 @@ function createBot({ core, secret, siteUrl, username }) {
 
 // подпись ссылки на картинку для Telegram (Telegram сам скачивает фото по ссылке)
 const imgSig = (secret, id) => crypto.createHmac('sha256', String(secret)).update('img:' + id).digest('hex').slice(0, 32);
-module.exports = { createBot, MAIN_KB, imgSig };
+module.exports = { createBot, isReportUpdate, MAIN_KB, imgSig };

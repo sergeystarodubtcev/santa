@@ -1513,7 +1513,30 @@
     };
   }
 
+  function giftProgress(db) {
+    const empty = () => ({ drawn: 0, noAck: 0, notSent: 0, sent: 0, received: 0 });
+    const totals = empty();
+    const byWave = Object.fromEntries(db.waves.map((wave) => [wave.n, empty()]));
+    const pending = [];
+    for (const pair of db.pairs) {
+      const round = pairRound(pair);
+      if (!published(db, round)) continue;
+      const notSent = pair.status === 'assigned';
+      const noAck = notSent && !pair.ackAt;
+      for (const counts of [totals, byWave[round]]) {
+        counts.drawn++;
+        if (notSent) counts.notSent++;
+        else counts.sent++;
+        if (noAck) counts.noAck++;
+        if (pair.status === 'received') counts.received++;
+      }
+      if (notSent) pending.push({ uid: pair.santaId, round, noAck });
+    }
+    return { totals, byWave, pending, participants: activeParticipants(db).length };
+  }
+
   function adminStateRaw(db) {
+    const progress = giftProgress(db);
     const byId = Object.fromEntries(db.users.map((u) => [u.id, u]));
     return {
       settings: db.settings,
@@ -1531,6 +1554,7 @@
         pickupPhotos: sitePickupPhotos(db, p), pickupTgPhotos: tgOnlyPickup(db, p),
       })),
       pairsCheck: pairsCheck(db),
+      giftProgress: progress.totals,
       drawn2At: db.drawn2At,
       waves: (db.waves || []).map((w) => {
         const pairs = db.pairs.filter((p) => pairRound(p) === w.n);
@@ -1545,6 +1569,7 @@
           sent: pairs.filter((p) => p.status === 'sent').length,
           received: pairs.filter((p) => p.status === 'received').length,
           failed: pairs.filter((p) => p.failed).length,
+          giftProgress: progress.byWave[w.n],
         });
       }),
       waitlist: Object.values(db.wave2 || {}).filter((x) => x.status === 'waiting').length,
@@ -2208,5 +2233,5 @@
     }
   }
 
-  return { handle, raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, rafflePublicResults, requestRafflePrize, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
+  return { handle, giftProgress, raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, rafflePublicResults, requestRafflePrize, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
 });
