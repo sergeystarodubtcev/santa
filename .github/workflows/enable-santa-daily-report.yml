@@ -23,14 +23,24 @@ jobs:
           const telegram = 'https://api.telegram.org/bot' + process.env.TG_BOT_TOKEN;
           const secret = createHash('sha256').update(process.env.TG_BOT_TOKEN).digest('hex').slice(0, 32);
           async function request(url, body, headers = {}) {
-            const response = await fetch(url, {
+            const options = {
               method: body === undefined ? 'GET' : 'POST',
               headers: { 'Content-Type': 'application/json', ...headers },
               body: body === undefined ? undefined : JSON.stringify(body),
-              signal: AbortSignal.timeout(15000),
-            });
-            if (!response.ok) throw new Error(new URL(url).hostname + ' returned HTTP ' + response.status);
-            return response.json();
+            };
+            const target = new URL(url);
+            const operation = target.hostname + ' ' + target.pathname.split('/').pop();
+            for (let attempt = 1; attempt <= 4; attempt++) {
+              let response;
+              try {
+                response = await fetch(url, { ...options, signal: AbortSignal.timeout(12000) });
+              } catch (error) {
+                if (attempt === 4) throw new Error(operation + ': ' + (error.cause?.code || error.name));
+              }
+              if (response?.ok) return response.json();
+              if (response && (response.status < 500 || attempt === 4)) throw new Error(operation + ' returned HTTP ' + response.status);
+              await new Promise((resolve) => setTimeout(resolve, 750 * attempt));
+            }
           }
           (async () => {
             const watched = await request(base + '/api/tg/watch', { test: true }, { 'X-Relay-Secret': secret });
