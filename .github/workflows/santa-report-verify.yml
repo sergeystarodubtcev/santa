@@ -80,6 +80,24 @@ jobs:
               const counts = (await dashboard.locator('b').allTextContents()).map(Number);
               assert.ok(counts.every(Number.isSafeInteger) && counts[1] === counts[2] + counts[3] && counts[4] <= counts[3]);
               console.log('SANTA_DASHBOARD=' + JSON.stringify(counts));
+              const columns = await page.locator('[data-tiles]').evaluate((node) => getComputedStyle(node).gridTemplateColumns.split(' ').length);
+              assert.equal(columns, 5);
+              let fallbackExpected;
+              await page.route('**/api/admin/state', async (route) => {
+                const response = await route.fetch();
+                const payload = await response.json();
+                const { drawn, notSent, sent, received } = payload.giftProgress;
+                fallbackExpected = [payload.stats.participants, drawn, notSent, sent, received];
+                delete payload.giftProgress;
+                for (const wave of payload.waves) delete wave.giftProgress;
+                await route.fulfill({ response, json: payload });
+              });
+              await page.reload();
+              await dashboard.first().waitFor({ state: 'visible' });
+              const fallback = (await dashboard.locator('b').allTextContents()).map(Number);
+              assert.deepEqual(fallback, fallbackExpected);
+              assert.ok(fallback[1] > 0);
+              console.log('SANTA_FALLBACK=' + JSON.stringify(fallback));
             } finally { await browser.close(); }
           })().catch((e) => { console.error(e.message); process.exitCode = 1; });
           JS
