@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
-const { createBot, imgSig, isReportUpdate, isReportReminderSend } = require('./bot.js');
+const { createBot, imgSig, isReportUpdate, isReportReminderSend, dailyReportSlot } = require('./bot.js');
 const { raffleMembership, raffleSubscriptionFor, raffleJoinedUser } = require('./raffle-membership.js');
 const { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption } = require('./raffle-post.js');
 
@@ -503,14 +503,22 @@ module.exports.handler = async function handler(event, context) {
     const payload = ((event.messages[0] || {}).details || {}).payload || '';
     // раз в минуту: автожеребьёвка в назначенное время (черновик пар — до подтверждения организатором)
     if (payload === 'tick') {
-      const db = await loadDb(token);
-      const n0 = db.notifications.length;
-      if (!core.tick(db, makeCtx(makeAuth(sec.secret, sec.adminPassword), null))) return { ok: true, tick: 'nothing' };
-      const out = bot ? bot.pushNotifications(db, db.notifications.slice(n0), null) : [];
-      const queued = queueOut(db, out);
-      await s3('PUT', DB_KEY, token, JSON.stringify(db));
-      if (!queued && out.length) await tgSend(out);
-      return { ok: true, tick: 'drawn' };
+      const ctx = makeCtx(makeAuth(sec.secret, sec.adminPassword), null);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
+        if (!stored?.etag) return { ok: true, tick: 'nothing' };
+        const db = core.ensure(stored.post);
+        const n0 = db.notifications.length;
+        const drawn = core.tick(db, ctx);
+        const report = bot ? bot.runDailyReport(db, ctx) : [];
+        if (!drawn && !report.length) return { ok: true, tick: 'nothing' };
+        const out = bot ? report.concat(bot.pushNotifications(db, db.notifications.slice(n0), null)) : [];
+        const queued = queueOut(db, out);
+        if (!await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) continue;
+        if (!queued && out.length) await tgSend(out, token, ctx, bot);
+        return { ok: true, tick: drawn ? 'drawn' : 'nothing', report: !!report.length };
+      }
+      throw new Error('Could not commit the timer update');
     }
     if (!bot) return { ok: true, skipped: 'bot not configured' };
     if (payload === 'poll') return pollTelegram(token, sec, bot);
@@ -693,6 +701,39 @@ module.exports.handler = async function handler(event, context) {
 
     const t = auth.readToken(header(event, 'authorization').replace(/^Bearer\s+/i, ''));
     const ctx = makeCtx(auth, t);
+
+    if (path === '/api/admin/tg-daily-report') {
+      if (!ctx.isAdmin) throw new core.SantaError(401, 'Нужен вход в админку');
+      if (method !== 'GET' && method !== 'POST') return reply(405, { error: 'Метод не поддерживается' });
+      if (!bot) throw new core.SantaError(503, 'Telegram-бот не настроен');
+      const now = ctx.now();
+      const { at } = dailyReportSlot(now);
+      const nextAt = at > now ? at : at + core.DAY;
+      const status = (db) => {
+        const enabled = !!db.tgDailyReport?.enabled && (db.tgAdmins || []).includes(db.tgDailyReport.chatId);
+        return { enabled, at: '17:00', timezone: 'Europe/Moscow', ...(enabled ? { nextAt: Math.max(nextAt, db.tgDailyReport.startsAt) } : {}) };
+      };
+      if (method === 'GET') return reply(200, status(await loadDb(token)));
+      if (typeof body.enabled !== 'boolean') throw new core.SantaError(400, 'Укажите, нужно ли присылать отчёт');
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
+        if (!stored?.etag) throw new core.SantaError(503, 'База недоступна');
+        const db = core.ensure(stored.post);
+        if (body.enabled) {
+          const admins = db.tgAdmins || [];
+          if (admins.length !== 1 || admins[0] !== body.chatId) {
+            throw new core.SantaError(409, 'Проверьте личный чат организатора');
+          }
+          if (db.tgDailyReport?.enabled && db.tgDailyReport.chatId === admins[0]) return reply(200, status(db));
+          db.tgDailyReport = { enabled: true, chatId: admins[0], startsAt: nextAt };
+        } else {
+          if (db.tgDailyReport?.enabled) db.tgDailyReport.enabled = false;
+          else return reply(200, status(db));
+        }
+        if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) return reply(200, status(db));
+      }
+      throw new core.SantaError(503, 'База обновляется');
+    }
 
     if (path === '/api/admin/raffle/channel-post') {
       if (!ctx.isAdmin) throw new core.SantaError(401, 'Нужен вход в админку');

@@ -167,6 +167,37 @@ test('режим ретранслятора: апдейты через /api/tg/r
 
   const dbKey = '/santa-test/data/db.json';
   const previousDb = store.get(dbKey);
+  const clockBeforeDailyReport = Date.now;
+  try {
+    const data = JSON.parse(previousDb);
+    data.tgAdmins = [4242];
+    store.set(dbKey, JSON.stringify(data));
+    Date.now = () => Date.parse('2026-12-08T21:00:00+03:00');
+    const path = '/api/admin/tg-daily-report';
+    const dailyAuth = { Authorization: 'Bearer ' + (await post('/api/admin/login', { password: 'adminpw' })).data.token };
+    assert.equal((await post(path, { enabled: true, chatId: 4242 })).status, 401);
+    assert.equal((await post(path, { enabled: true, chatId: 4243 }, dailyAuth)).status, 409);
+    const firstAt = Date.parse('2026-12-09T17:00:00+03:00');
+    assert.equal((await post(path, { enabled: true, chatId: 4242 }, dailyAuth)).data.nextAt, firstAt);
+    const tick = () => h({ messages: [{ details: { payload: 'tick' } }] }, ctx);
+    assert.ok(!(await tick()).report, 'no late report on the activation day');
+    Date.now = () => firstAt - 1000;
+    assert.ok(!(await tick()).report);
+    Date.now = () => firstAt;
+    assert.equal((await Promise.all([tick(), tick()])).filter((result) => result.report).length, 1);
+    const first = (await post('/api/tg/outbox', {}, relay)).data.out.filter((item) => item.text?.includes('Отчёт Тайного Санты'));
+    assert.deepEqual(first.map((item) => item.chat_id), [4242]);
+    const next = JSON.parse(store.get(dbKey));
+    next.tgAdmins.push(4243);
+    store.set(dbKey, JSON.stringify(next));
+    Date.now = () => firstAt + 86400000;
+    assert.ok((await tick()).report);
+    const second = (await post('/api/tg/outbox', {}, relay)).data.out.filter((item) => item.text?.includes('Отчёт Тайного Санты'));
+    assert.deepEqual(second.map((item) => item.chat_id), [4242]);
+  } finally {
+    Date.now = clockBeforeDailyReport;
+    store.set(dbKey, previousDb);
+  }
   try {
     const data = JSON.parse(previousDb);
     const sender = data.users.find((u) => u.tgChatId === 88);

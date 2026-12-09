@@ -51,6 +51,10 @@ const REPORT_REMINDER_TITLE = '📣 Напоминания Тайного Сан
 const isReportUpdate = (update) => REPORT_COMMAND.test(update?.message?.text?.trim() || '')
   || /^(?:report:\d+|report:remind:\d+)$/.test(update?.callback_query?.data || '');
 const isReportReminderSend = (update) => /^report:send:\d+$/.test(update?.callback_query?.data || '');
+const dailyReportSlot = (now) => {
+  const day = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
+  return { day, at: Date.parse(day + 'T17:00:00+03:00') };
+};
 
 function createBot({ core, secret, siteUrl, username }) {
   const sign = (s) => crypto.createHmac('sha256', secret).update('tg:' + s).digest('base64url').slice(0, 16);
@@ -285,6 +289,18 @@ function createBot({ core, secret, siteUrl, username }) {
         : 'Активных отправок для напоминания больше нет.';
       admReport(db, out, chatId, page, id, footer);
     }
+  }
+
+  function runDailyReport(db, ctx) {
+    const subscription = db.tgDailyReport;
+    const now = ctx.now();
+    if (!subscription?.enabled || now < subscription.startsAt || !isAdmin(db, subscription.chatId)) return [];
+    const { day, at } = dailyReportSlot(now);
+    if (now < at || subscription.lastDay === day) return [];
+    const out = [];
+    admReport(db, out, subscription.chatId);
+    subscription.lastDay = day;
+    return out;
   }
   function admList(db, ctx, out, chatId, cat, n) {
     const st = admState(db, ctx);
@@ -2276,9 +2292,9 @@ function createBot({ core, secret, siteUrl, username }) {
     return out;
   }
 
-  return { handleUpdate, pushNotifications, runReminders, askNoForm, linkUrl, verifyStart };
+  return { handleUpdate, pushNotifications, runReminders, runDailyReport, askNoForm, linkUrl, verifyStart };
 }
 
 // подпись ссылки на картинку для Telegram (Telegram сам скачивает фото по ссылке)
 const imgSig = (secret, id) => crypto.createHmac('sha256', String(secret)).update('img:' + id).digest('hex').slice(0, 32);
-module.exports = { createBot, isReportUpdate, isReportReminderSend, MAIN_KB, imgSig };
+module.exports = { createBot, isReportUpdate, isReportReminderSend, dailyReportSlot, MAIN_KB, imgSig };
