@@ -1,0 +1,55 @@
+name: Enable the daily Santa report in the organizer's private chat
+on:
+  push:
+    branches: [codex/santa-schedule-approved-20261209]
+    paths: [.github/workflows/enable-santa-daily-report.yml]
+permissions:
+  contents: read
+concurrency: santa-daily-admin-report
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const { createHash } = require('node:crypto');
+          const base = 'https://santa.speccof.ru';
+          const path = '/api/admin/tg-daily-report';
+          const telegram = 'https://api.telegram.org/bot' + process.env.TG_BOT_TOKEN;
+          const secret = createHash('sha256').update(process.env.TG_BOT_TOKEN).digest('hex').slice(0, 32);
+          async function request(url, body, headers = {}) {
+            const response = await fetch(url, {
+              method: body === undefined ? 'GET' : 'POST',
+              headers: { 'Content-Type': 'application/json', ...headers },
+              body: body === undefined ? undefined : JSON.stringify(body),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!response.ok) throw new Error(new URL(url).hostname + ' returned HTTP ' + response.status);
+            return response.json();
+          }
+          (async () => {
+            const watched = await request(base + '/api/tg/watch', { test: true }, { 'X-Relay-Secret': secret });
+            if (watched.out?.length !== 1) throw new Error('The Telegram administrator could not be identified uniquely');
+            const chatId = watched.out[0].chat_id;
+            const { result: chat } = await request(telegram + '/getChat', { chat_id: chatId });
+            if (chat?.type !== 'private' || !/^(?:сергей|serge[yi])(?:\s|$)/iu.test(chat.first_name || '')) {
+              throw new Error('The bot administrator does not match the requested private chat');
+            }
+            const { token } = await request(base + '/api/admin/login', { password: process.env.ADMIN_PASSWORD });
+            const auth = { Authorization: 'Bearer ' + token };
+            const saved = await request(base + path, { enabled: true, chatId }, auth);
+            assert.deepEqual(await request(base + path, undefined, auth), saved);
+            assert.equal(saved.enabled, true);
+            assert.equal(saved.at, '17:00');
+            assert.equal(saved.timezone, 'Europe/Moscow');
+            assert.ok(saved.nextAt > Date.now());
+            const next = new Date(saved.nextAt).toISOString();
+            assert.ok(next.endsWith('T14:00:00.000Z'));
+            console.log('SANTA_DAILY_REPORT=' + JSON.stringify({ enabled: true, next, recipient: 'sole_verified_admin' }));
+          })().catch((e) => { console.error(e.message); process.exitCode = 1; });
+          JS
