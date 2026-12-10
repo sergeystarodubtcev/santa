@@ -1141,7 +1141,7 @@
     const users = db.users.filter((u) => !u.banned);
     for (const u of users) {
       notify(db, ctx, u.id,
-        `Розыгрыш Тайного Санты 🎁 Отметьте отправку и подпишитесь на «Specialty Кофеёк». За каждую волну с отправкой бот начислит номерок. Розыгрыш пройдёт ${RAFFLE_RESULTS_DAY}!`, 'info', 'raffle-start');
+        `Розыгрыш Тайного Санты Кофеманьяков 🎁 Отметьте отправку подарка. За каждую волну с отправкой бот начислит номерок. Розыгрыш пройдёт ${RAFFLE_RESULTS_DAY}!`, 'info', 'raffle-start');
       db.notifications[db.notifications.length - 1].broadcastId = 'raffle-announcement';
     }
     raffle.announcement = { at: ctx.now(), users: users.length };
@@ -1224,33 +1224,24 @@
       } : undefined };
   }
 
-  function reconcileRaffleUser(db, ctx, user, membership, backfill, missing = missingRaffleRounds(db, user.id)) {
+  function reconcileRaffleUser(db, ctx, user, backfill, missing = missingRaffleRounds(db, user.id)) {
     if (user.banned || db.raffle?.draw) return { kind: 'skip' };
     const name = firstName(user.name);
     const greeting = name ? name + ', привет!' : 'Привет!';
     let kind;
     let text;
     let tickets = [];
-    if (missing.length && membership === 'verified') {
+    if (missing.length) {
       tickets = claimRaffleTickets(db, user.id);
       if (!tickets.length) return { kind: 'skip' };
       kind = 'awarded';
       const detail = tickets.map(({ number, round }) => `№${number} за ${round}-ю волну`).join(', ');
       const count = tickets.length === 1 ? (backfill ? 'тебе ещё один номерок' : 'тебе номерок') : 'тебе ' + tickets.length + ' номерка';
       text = `${greeting} ${backfill ? 'Мы забыли засчитать ' : 'Начислили '}${count} — ${detail}.${backfill ? ' Уже добавили в розыгрыш.' : ''}`;
-    } else if (missing.length && !user.tgChatId) {
-      kind = 'unlinked';
-      text = `${greeting} Отправка отмечена. Привяжи Telegram в личном кабинете и подпишись на «Specialty Кофеёк», чтобы получить номерки.`;
-    } else if (missing.length && membership === 'missing') {
-      kind = 'subscribe';
-      text = `${greeting} Похоже, ты ещё не подписался на «Specialty Кофеёк». Подпишись, и бот начислит номерки за отмеченные отправки.`;
-    } else if (!missing.length && backfill) {
+    } else if (backfill) {
       kind = 'reminder';
       text = `${greeting} Розыгрыш пройдёт ${RAFFLE_RESULTS_DAY} среди тех, кто успел отправить подарок и отметил это в боте. Если посылка уже в пути, нажми «Я отправил подарок».`;
-    } else if (missing.length && !backfill) {
-      kind = 'check';
-      text = `${greeting} Отправка отмечена. Проверь подписку на «Specialty Кофеёк», чтобы получить номерки.`;
-    } else return { kind: missing.length ? 'unknown' : 'skip' };
+    } else return { kind: 'skip' };
     const action = 'raffle-' + kind;
     const batch = 'raffle-wave-reconcile-20261208';
     const key = backfill ? batch + ':' + kind : action + ':' + missing.join(',');
@@ -1263,7 +1254,8 @@
   function inviteToRaffle(db, ctx, pair, firstShipment) {
     if (!firstShipment || db.raffle?.draw || !raffleShipment(db, pair)
       || !missingRaffleRounds(db, pair.santaId).includes(pairRound(pair))) return;
-    notify(db, ctx, pair.santaId, '🎟 Отправка отмечена. Бот проверит подписку на «Specialty Кофеёк» и начислит номерок за эту волну.', 'info', 'raffle-invite');
+    const user = db.users.find((item) => item.id === pair.santaId);
+    if (user) reconcileRaffleUser(db, ctx, user, false);
   }
 
   function raffleView(db, uid) {
@@ -1275,8 +1267,8 @@
   function eligibleRaffleTickets(db) {
     const raffle = db.raffle;
     if (!raffle) return [];
-    const eligible = new Set(raffleShipments(db).map((p) => `${p.santaId}:${pairRound(p)}`));
-    return raffle.tickets.filter((t) => raffle.entries[t.uid] && eligible.has(`${t.uid}:${t.round}`));
+    const users = new Set(db.users.map((user) => user.id));
+    return raffle.tickets.filter((ticket) => users.has(ticket.uid));
   }
 
   function raffleAdminView(db) {
@@ -1289,7 +1281,7 @@
       if (!byUser.has(uid)) byUser.set(uid, []);
       byUser.get(uid).push({ round, number });
     }
-    const participants = db.users.filter((u) => raffle && raffle.entries[u.id]).map((u) => ({
+    const participants = db.users.filter((u) => byUser.has(u.id) || raffle?.entries[u.id]).map((u) => ({
       name: u.name, nick: '@' + u.tg, tickets: byUser.get(u.id) || [],
     })).sort((a, b) => (a.tickets[0]?.number ?? Infinity) - (b.tickets[0]?.number ?? Infinity) || a.nick.localeCompare(b.nick));
     return { entries: raffle ? Object.keys(raffle.entries).length : 0,
@@ -1458,7 +1450,9 @@
       photoId: incoming.status !== 'assigned' ? trackPhotoOf(db, incoming) : null, tgPhoto: incoming.status !== 'assigned' && !!incoming.tgPhoto && !trackPhotoOf(db, incoming) };
     out.deadline = deadlineNotice(db, now, mine);
     out.drawing = db.pairs.some((p) => (p.santaId === userId || p.recipientId === userId) && (waveOf(db, pairRound(p)) || {}).status === 'drawing');
-    out.notifications = db.notifications.filter((n) => (n.userId === userId || n.userId === '*') && !n.hideOnSite).slice(-30).reverse()
+    out.notifications = db.notifications.filter((n) => (n.userId === userId || n.userId === '*') && !n.hideOnSite
+      && !['raffle-invite', 'raffle-subscribe', 'raffle-check', 'raffle-unlinked'].includes(n.action)).slice(-30).reverse()
+      .map((n) => n.action === 'raffle-start' ? { ...n, text: `Розыгрыш Тайного Санты Кофеманьяков 🎁 За каждую волну с отмеченной отправкой начисляется номерок. Розыгрыш — ${RAFFLE_RESULTS_DAY}.` } : n)
       .map((n) => n.msg?.tgPhoto ? { ...n, msg: { round: n.msg.round, reply: n.msg.reply } } : n);
     out.settings = publicSettings(db);
     return out;
@@ -1690,7 +1684,7 @@
       case 'POST /api/raffle/join': {
         const uid = needUser();
         const user = getUser(db, uid);
-        if (user.banned || !user.tgChatId || ctx.raffleVerifiedChat !== user.tgChatId) fail(403, 'Подтвердите подписку на «Specialty Кофеёк» в Telegram-боте');
+        if (user.banned) fail(403, 'Участие недоступно. Напишите организаторам.');
         const tickets = claimRaffleTickets(db, uid);
         return ok(raffleView(db, uid), !!tickets.length);
       }
@@ -1702,13 +1696,15 @@
       }
       case 'POST /api/admin/raffle/sync': {
         needAdmin();
-        return ok({ ...raffleAdminView(db), added: 0 });
+        const added = db.users.reduce((total, user) => total + claimRaffleTickets(db, user.id).length, 0);
+        return ok({ ...raffleAdminView(db), added }, !!added);
       }
       case 'POST /api/admin/raffle/draw': {
         needAdmin();
         const count = Number(body.count);
         if (db.raffle?.draw) fail(409, 'Розыгрыш уже проведён');
         if (!Number.isSafeInteger(count) || count < 1) fail(400, 'Укажите число победителей');
+        for (const user of db.users) claimRaffleTickets(db, user.id);
         let pool = eligibleRaffleTickets(db);
         if (count > new Set(pool.map((ticket) => ticket.uid)).size) fail(400, 'Победителей больше, чем участников с номерками');
         const raffle = db.raffle;

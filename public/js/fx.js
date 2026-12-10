@@ -126,7 +126,7 @@
       <path d="M29 15 q5 9 11 0 z" fill="#fff"/>
       <path d="M28 10 L37 1 L41 10 Z" fill="#e63946"/>
       <circle cx="37" cy="1.5" r="2.4" fill="#fff"/>`;
-  // Зверёк Specialty Кофеёк в шапке Деда Мороза
+  // Зверёк Кофеманьяки в шапке Деда Мороза
   const CIVET = `<circle cx="30" cy="27" r="9" fill="#6b6259"/>
       <image href="img/civet-head.png" x="23" y="5" width="18" height="18"/>
       <path d="M24 8 L33 -3 L41 7 Z" fill="#e63946"/>
@@ -152,10 +152,10 @@
       el.className = 'flying-santa';
       const rtl = Math.random() < 0.5;
       sleighN++;
-      // раз в 10 саней едет зверёк Specialty Кофеёк — по клику открывается канал
+      // раз в 10 саней едет зверёк Кофеманьяки — по клику открывается канал
       const civet = sleighN % 10 === 0;
       el.innerHTML = civet
-        ? '<a class="fs-inner fs-link" href="https://t.me/speccof" target="_blank" rel="noopener" title="Specialty Кофеёк">' + sleighSvg(CIVET) + '</a>'
+        ? '<a class="fs-inner fs-link" href="https://t.me/coffeemaniacs_channel" target="_blank" rel="noopener" title="Кофеманьяки">' + sleighSvg(CIVET) + '</a>'
         : '<span class="fs-inner">' + sleighSvg(SANTA) + '</span>';
       const top = 5 + Math.random() * (opts.maxTop || 55);
       const dur = civet ? 18 + Math.random() * 4 : 9 + Math.random() * 8; // зверёк едет медленнее
@@ -183,8 +183,8 @@
       pop.innerHTML = `
         <button class="fs-pop-x" type="button" aria-label="Закрыть">✕</button>
         <div class="fs-pop-head"><img src="img/civet-head.png" alt=""><b>Тпру-у! Вы поймали зверька ☕</b></div>
-        <p>Загляните в канал <b>Specialty Кофеёк</b> — тут много интересного!</p>
-        <a class="btn btn-primary btn-sm" href="https://t.me/speccof" target="_blank" rel="noopener">Открыть канал →</a>`;
+        <p>Загляните в канал <b>Кофеманьяки</b> — тут много интересного!</p>
+        <a class="btn btn-primary btn-sm" href="https://t.me/coffeemaniacs_channel" target="_blank" rel="noopener">Открыть канал →</a>`;
       el.appendChild(pop);
       // не даём окошку уехать за край экрана
       const r = pop.getBoundingClientRect();
