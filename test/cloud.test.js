@@ -237,7 +237,7 @@ test('режим ретранслятора: апдейты через /api/tg/r
     store.set(dbKey, JSON.stringify(data));
     const plannedAuth = { Authorization: 'Bearer ' + (await post('/api/admin/login', { password: 'adminpw' })).data.token };
     const resultsDraft = { ...draft, kind: 'results', buttons: [], text: '🎄 Итоги с картинкой\n\nСпасибо за участие!' };
-    const open = (id) => post('/api/tg/relay', { update: { message: { chat: { id, type: 'private' }, from: { id }, text: '/start raffle_results' } } }, relay);
+    const open = (id, text = '/start raffle_results') => post('/api/tg/relay', { update: { message: { chat: { id, type: 'private' }, from: { id }, text } } }, relay);
     assert.match((await open(88)).data.out[0].text, /ещё не готовы/);
     assert.equal((await post(editor, resultsDraft, plannedAuth)).status, 409);
     assert.equal((await post(editor, { ...resultsDraft, schedule: true, drawCount: 3 }, plannedAuth)).status, 400);
@@ -295,8 +295,11 @@ test('режим ретранслятора: апдейты через /api/tg/r
     await post('/api/tg/outbox', {}, relay);
     const guest = (await open(90)).data.out;
     assert.equal(guest.length, 1);
+    assert.match(guest[0].text, /Розыгрыш уже проведён/);
     assert.deepEqual(guest[0].text.split('\n').slice(1).sort(), ['№42 — Анна', '№57 — Иван']);
-    const winnerMessages = (await open(88)).data.out;
+    assert.deepEqual(guest[0].reply_markup.inline_keyboard.flat().map((button) => button.url || button.callback_data).sort(),
+      ['https://t.me/cloud_user1', 'https://t.me/cloud_user2', 'support:more']);
+    const winnerMessages = (await open(88, '🎁 Розыгрыш')).data.out;
     assert.equal(winnerMessages[0].text, guest[0].text);
     assert.equal(winnerMessages[1].reply_markup.inline_keyboard[0][0].callback_data, 'raffle:prize');
     const prize = (id) => post('/api/tg/relay', { update: { callback_query: {
@@ -308,7 +311,20 @@ test('режим ретранслятора: апдейты через /api/tg/r
     assert.ok(requests.some((r) => /уже получили/.test(r.data.out[0].text)));
     const queued = (await post('/api/tg/outbox', {}, relay)).data.out;
     assert.equal(queued.filter((message) => message.chat_id === 4242 && /№42/.test(message.text)).length, 1);
+    assert.equal(queued.find((message) => message.chat_id === 4242 && /№42/.test(message.text))
+      .reply_markup.inline_keyboard[0][0].url, 'https://t.me/cloud_user2');
     assert.equal((await open(88)).data.out[1].reply_markup, undefined);
+    const afterDraw = JSON.parse(store.get(dbKey));
+    afterDraw.users.find((u) => u.id === winner.id).tg = 'tg88';
+    afterDraw.raffle.tickets = afterDraw.raffle.tickets.filter((t) => t.uid !== winner.id);
+    store.set(dbKey, JSON.stringify(afterDraw));
+    const adminButtons = (await open(4242, '🎁 Розыгрыш')).data.out[0].reply_markup.inline_keyboard.flat();
+    assert.ok(adminButtons.some((button) => button.callback_data === `adm:usermsg:${winner.id}`));
+    const staleClaim = await post('/api/tg/relay', { update: { callback_query: {
+      id: 'old-claim', from: { id: 88 }, data: 'raffle:claim', message: { message_id: 515, chat: { id: 88, type: 'private' } },
+    } } }, relay);
+    assert.ok(staleClaim.data.out.some((message) => /Розыгрыш уже проведён/.test(message.text)));
+    assert.deepEqual(JSON.parse(store.get(dbKey)).raffle.tickets, afterDraw.raffle.tickets);
   } finally {
     Date.now = realNow;
     store.set(dbKey, previousDb);

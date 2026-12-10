@@ -387,7 +387,7 @@ function createBot({ core, secret, siteUrl, username }) {
       [[ADM.inbox, 'adm:inbox'], ['📋 Отчёт', 'report:0']],
       [[ADM.send, 'adm:send'], ['🛡 Модерация', 'adm:moderation']],
       [['Участник: пары и уведомления', 'adm:manage'], ['🔔 Мои уведомления', 'adm:alerts']],
-      [['🎁 Розыгрыш', siteUrl + '/admin.html#raffle']],
+      [['🎁 Розыгрыш', siteUrl + '/admin.html#raffle'], ['🏆 Итоги', 'raffle:results']],
       [['🌐 Пары, волны и настройки', siteUrl + '/admin.html']],
     ]));
   }
@@ -1321,15 +1321,26 @@ function createBot({ core, secret, siteUrl, username }) {
   }
 
   function raffleMessage(db, ctx, out, chatId, user) {
+    if (db.raffle?.draw) return raffleResultsMessage(db, out, chatId, user);
     let raffle = call(db, ctx, 'GET', '/api/raffle', null, { userId: user.id });
-    if (raffle.canClaim && !raffle.closed && !user.banned) {
+    if (raffle.canClaim && !user.banned) {
       raffle = call(db, ctx, 'POST', '/api/raffle/join', null, { userId: user.id });
     }
     const tickets = raffle.tickets.map((t) => `Волна ${t.round} — №${t.number}`);
     const status = tickets.length ? 'Ваши номерки:\n' + tickets.join('\n') : 'У вас пока нет номерков.';
-    const explanation = raffle.closed ? '\nРозыгрыш завершён.' : tickets.length ? '' : '\nДля участия отметьте отправку до розыгрыша.';
+    const explanation = tickets.length ? '' : '\nДля участия отметьте отправку до розыгрыша.';
     out.push({ chat_id: chatId, text: '🎁 <b>Розыгрыш Тайного Санты Кофеманьяков</b>\nОдин номерок за каждую волну с отмеченной отправкой. Розыгрыш — 10 декабря в 23:59 по Москве.\n\n'
       + status + explanation });
+  }
+
+  function raffleContactButton(db, winner, admin) {
+    const account = db.users.find((u) => u.id === winner.uid);
+    if (!account) return null;
+    const handle = String(account.tg || '').trim().replace(/^@/, '');
+    if (/^[a-z0-9_]{4,32}$/i.test(handle) && !/^tg\d+$/i.test(handle)) {
+      return [`Написать @${handle} · №${winner.number}`, `https://t.me/${handle}`];
+    }
+    return admin ? [`Написать победителю №${winner.number}`, `adm:usermsg:${winner.uid}`] : null;
   }
 
   function raffleResultsMessage(db, out, chatId, user) {
@@ -1338,15 +1349,22 @@ function createBot({ core, secret, siteUrl, username }) {
       out.push({ chat_id: chatId, text: 'Итоги розыгрыша ещё не готовы. Загляни сюда после розыгрыша.' });
       return;
     }
-    let text = '🎁 <b>Победители розыгрыша</b>';
-    for (const { number, name } of results.winners) {
+    const title = '🏆 <b>Розыгрыш уже проведён</b>';
+    let text = title;
+    let rows = [];
+    for (const [i, { number, name }] of results.winners.entries()) {
       const line = `\n№${number} — ${esc(name)}`;
-      if (text.length + line.length > 3900) {
-        out.push({ chat_id: chatId, text });
-        text = line.trimStart();
-      } else text += line;
+      if (text.length + line.length > 3900 || rows.length === 20) {
+        out.push({ chat_id: chatId, text, ...(rows.length ? { reply_markup: ib(rows) } : {}) });
+        text = title;
+        rows = [];
+      }
+      text += line;
+      const contact = raffleContactButton(db, db.raffle.draw.winners[i], isAdmin(db, chatId));
+      if (contact) rows.push([contact]);
     }
-    out.push({ chat_id: chatId, text });
+    rows.push([['Связаться с организаторами', 'support:more']]);
+    out.push({ chat_id: chatId, text, reply_markup: ib(rows) });
     if (results.own) {
       const requested = results.own.prizeRequestedAt != null;
       out.push({ chat_id: chatId,
@@ -1570,6 +1588,11 @@ function createBot({ core, secret, siteUrl, username }) {
     const st = db.tgState[chatId];
     const text = update.message && typeof update.message.text === 'string' ? update.message.text.trim() : '';
 
+    if (text === BTN.raffle && db.raffle?.draw) {
+      raffleResultsMessage(db, out, chatId, u0);
+      return { out, actingUid };
+    }
+
     // ----- кнопки под сообщениями -----
     if (cb) {
       const d = cb.data || '';
@@ -1584,7 +1607,7 @@ function createBot({ core, secret, siteUrl, username }) {
         if (msg.message_id && ['raffle:check', 'raffle:claim'].includes(d)) {
           out.push({ method: 'editMessageReplyMarkup', chat_id: chatId, message_id: msg.message_id, reply_markup: ib([]) });
         }
-        if (u0 && !u0.banned) {
+        if (db.raffle?.draw || (u0 && !u0.banned)) {
           raffleMessage(db, ctx, out, chatId, u0);
         } else if (u0) {
           out.push({ chat_id: chatId, text: 'Для участия обратитесь к организаторам.' });
@@ -1652,8 +1675,11 @@ function createBot({ core, secret, siteUrl, username }) {
         admMenu(out, chatId, panel);
       } else if (['chat', 'chat:s', 'chat:r'].includes(d)) {
         chatMenu(db, ctx, out, chatId, d.split(':')[1]);
+      } else if (d === 'raffle:results') {
+        raffleResultsMessage(db, out, chatId, u0);
       } else if (d === 'raffle:menu') {
-        if (!u0) notLinked(out, chatId); else raffleMessage(db, ctx, out, chatId, u0, false);
+        if (u0 || db.raffle?.draw) raffleMessage(db, ctx, out, chatId, u0);
+        else notLinked(out, chatId);
       } else if (d === 'form:show') {
         if (!u0) notLinked(out, chatId); else myForms(db, ctx, out, chatId, u0);
       } else if (d === 'form') {
@@ -1889,7 +1915,7 @@ function createBot({ core, secret, siteUrl, username }) {
       const u = byLink || byName || u0;
       if (startParam === 'raffle') {
         if (u && (!u.tgChatId || u.tgChatId === chatId)) u.tgChatId = chatId;
-        if (u && (!u.tgChatId || u.tgChatId === chatId)) raffleMessage(db, ctx, out, chatId, u);
+        if (u?.tgChatId === chatId || db.raffle?.draw) raffleMessage(db, ctx, out, chatId, u?.tgChatId === chatId ? u : u0);
         else raffleIntro(out, chatId);
       } else if (startParam === 'help' || (byLink && startParam.startsWith('help-'))) {
         if (byLink) {
@@ -2118,7 +2144,7 @@ function createBot({ core, secret, siteUrl, username }) {
     } else if (text === BTN.wave) {
       waveMenu(db, ctx, out, chatId);
     } else if (text === BTN.raffle) {
-      raffleMessage(db, ctx, out, chatId, u0, false);
+      raffleMessage(db, ctx, out, chatId, u0);
     } else if (text === BTN.chat) {
       chatMenu(db, ctx, out, chatId);
     } else if (text === BTN.got) askReceived(db, ctx, out, chatId, u0);
@@ -2147,9 +2173,12 @@ function createBot({ core, secret, siteUrl, username }) {
       const photosOf = (x) => (x.tgPhotos && x.tgPhotos.length ? x.tgPhotos : x.tgPhoto ? [x.tgPhoto] : [])
         .concat((x.sitePhotos || []).map((id) => `${siteUrl}/api/img?id=${id}&s=${imgSig(secret, id)}`));
       if (n.userId === '@admins') {
-        const admins = n.action === 'raffle-prize-request' ? db.tgAdmins || [] : adminsFor(db, 'log');
+        const prizeRequest = n.action === 'raffle-prize-request';
+        const admins = prizeRequest ? db.tgAdmins || [] : adminsFor(db, 'log');
+        const winner = prizeRequest && db.raffle?.draw?.winners.find((ticket) => ticket.uid === n.rafflePrizeUid);
+        const contact = winner && raffleContactButton(db, winner, true);
         admins.forEach((a) => {
-          out.push({ chat_id: a, text: '📋 ' + esc(n.text) });
+          out.push({ chat_id: a, text: '📋 ' + esc(n.text), ...(contact ? { reply_markup: ib([[contact]]) } : {}) });
           photosOf(n).forEach((ph, i) => out.push({ method: 'sendPhoto', chat_id: a, photo: ph, caption: i ? undefined : n.tgCaption || '📷 Фото' }));
         });
         continue;
