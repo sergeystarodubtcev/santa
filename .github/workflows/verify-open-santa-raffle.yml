@@ -1,0 +1,44 @@
+name: Reconcile and verify the Santa raffle ticket pool
+on:
+  push:
+    branches: [codex/santa-schedule-approved-20261209]
+    paths: [.github/workflows/verify-open-santa-raffle.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const base = 'https://santa.speccof.ru';
+          async function request(path, body, token) {
+            const response = await fetch(base + path, {
+              method: body === undefined ? 'GET' : 'POST',
+              headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+              body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(20000),
+            });
+            if (!response.ok) throw new Error(path + ' returned HTTP ' + response.status);
+            return response.json();
+          }
+          (async () => {
+            const { token } = await request('/api/admin/login', { password: process.env.ADMIN_PASSWORD });
+            const before = await request('/api/admin/raffle', undefined, token);
+            assert.equal(before.draw, null);
+            const sync = await request('/api/admin/raffle/sync', {}, token);
+            const after = await request('/api/admin/raffle', undefined, token);
+            assert.ok(Number.isSafeInteger(sync.added) && after.tickets >= before.tickets + sync.added);
+            const roster = after.participants.flatMap(({ tickets }) => tickets.map(({ number }) => number));
+            assert.equal(roster.length, after.tickets);
+            assert.equal(new Set(roster).size, roster.length);
+            const previous = before.participants.flatMap(({ tickets }) => tickets.map(({ number }) => number));
+            assert.ok(previous.every((number) => roster.includes(number)));
+            const { post } = await request('/api/admin/raffle/channel-post', undefined, token);
+            assert.equal(post?.status, 'pending');
+            console.log('RAFFLE_POOL=' + JSON.stringify({ tickets: after.tickets, participants: after.eligible, added: sync.added, scheduledAt: new Date(post.plannedAt).toISOString() }));
+          })().catch((e) => { console.error(e.message); process.exitCode = 1; });
+          JS
