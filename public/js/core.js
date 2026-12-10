@@ -1179,6 +1179,7 @@
     if (winner.prizeRequestedAt != null) return 'already';
     winner.prizeRequestedAt = ctx.now();
     notify(db, ctx, ADMINS, `Победитель с номерком №${winner.number} хочет забрать приз. Свяжитесь с ним из списка победителей в админке.`, 'admin-log', 'raffle-prize-request');
+    db.notifications.at(-1).rafflePrizeUid = uid;
     return 'sent';
   }
 
@@ -1260,7 +1261,7 @@
 
   function raffleView(db, uid) {
     const raffle = db.raffle;
-    return { joined: !!(raffle && raffle.entries[uid]), closed: !!(raffle && raffle.draw), canClaim: missingRaffleRounds(db, uid).length > 0,
+    return { joined: !!(raffle && raffle.entries[uid]), closed: !!(raffle && raffle.draw), canClaim: !raffle?.draw && missingRaffleRounds(db, uid).length > 0,
       tickets: raffle ? raffle.tickets.filter((t) => t.uid === uid).map(({ round, number }) => ({ round, number })) : [] };
   }
 
