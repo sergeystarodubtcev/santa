@@ -15,7 +15,6 @@ let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
 const { createBot, imgSig, isReportUpdate, isReportReminderSend, dailyReportSlot } = require('./bot.js');
-const { raffleMembership, raffleSubscriptionFor, raffleJoinedUser } = require('./raffle-membership.js');
 const { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption } = require('./raffle-post.js');
 
 const BUCKET = process.env.BUCKET;
@@ -250,14 +249,7 @@ async function tgSend(list, cloudToken, ctx, bot) {
   if (!TG_TOKEN) return;
   for (const item of list) {
     const { method = 'sendMessage', pin, ...payload } = item;
-    if (method === 'raffleCheck') {
-      if (cloudToken && ctx && bot) {
-        const membership = await raffleSubscriptionFor(directTelegram, Number(TG_TOKEN.split(':')[0]), payload.chat_id);
-        const result = await applyRaffleSync(cloudToken, ctx, bot, { mode: 'auto', chatId: payload.chat_id, membership });
-        await tgSend(result.out);
-      }
-      continue;
-    }
+    if (method === 'raffleCheck') continue;
     if (method === 'sendMessage') Object.assign(payload, { parse_mode: 'HTML', disable_web_page_preview: true });
     try {
       const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, {
@@ -276,18 +268,6 @@ async function tgSend(list, cloudToken, ctx, bot) {
   }
 }
 const botFor = (sec) => ((TG_TOKEN || TG_RELAY_SECRET) && TG_USERNAME ? createBot({ core, secret: sec.secret, siteUrl: SITE_URL, username: TG_USERNAME }) : null);
-async function directRaffleMembership(update) {
-  return raffleMembership(update, directTelegram, Number(TG_TOKEN.split(':')[0]));
-}
-async function directTelegram(method, body) {
-  try {
-    const response = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(6000),
-    });
-    const data = await response.json();
-    return data.ok ? data.result : null;
-  } catch { return null; }
-}
 // Доставка исходящих сообщений: напрямую (если есть связь) или в очередь для ретранслятора.
 // В режиме ретранслятора вызывать ДО сохранения базы.
 function queueOut(db, out) {
@@ -316,9 +296,9 @@ async function applyRaffleSync(token, ctx, bot, body) {
     let updated = false;
     for (const candidate of selected) {
       const input = backfill ? items.get(candidate.uid) : body;
-      const membership = input?.chatId === candidate.chatId ? input.membership : 'unavailable';
+      if (input?.chatId !== candidate.chatId) continue;
       const n = db.notifications.length;
-      const result = core.reconcileRaffleUser(db, ctx, byId.get(candidate.uid), membership, backfill, candidate.missing);
+      const result = core.reconcileRaffleUser(db, ctx, byId.get(candidate.uid), backfill, candidate.missing);
       summary[result.kind] = (summary[result.kind] || 0) + 1;
       if (result.tickets?.length) summary.tickets = (summary.tickets || 0) + result.tickets.length;
       if (!['skip', 'unknown'].includes(result.kind)) updated = true;
@@ -439,7 +419,7 @@ async function pollTelegram(token, sec, bot) {
     try {
       r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/getUpdates`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ offset: db.tgOffset || 0, timeout: wait, allowed_updates: ['message', 'callback_query', 'chat_member'] }),
+        body: JSON.stringify({ offset: db.tgOffset || 0, timeout: wait, allowed_updates: ['message', 'callback_query'] }),
       }).then((x) => x.json());
     } catch (e) { console.error('getUpdates', e.message); break; }
     if (!r.ok) { console.error('getUpdates', r.error_code, r.description); break; } // 409 — уже опрашивает другой экземпляр
@@ -448,10 +428,8 @@ async function pollTelegram(token, sec, bot) {
     for (const update of r.result) {
       db.tgOffset = update.update_id + 1;
       try {
-        const joined = raffleJoinedUser(update);
-        if (joined) { out.push({ method: 'raffleCheck', chat_id: joined }); handled++; continue; }
         const n0 = db.notifications.length;
-        const res = bot.handleUpdate(db, { ...makeCtx(auth, null), raffleMembership: await directRaffleMembership(update) }, update);
+        const res = bot.handleUpdate(db, makeCtx(auth, null), update);
         out.push(...res.out, ...bot.pushNotifications(db, db.notifications.slice(n0), res.actingUid));
       } catch (e) { console.error('tg update', e); }
       handled++;
@@ -574,9 +552,7 @@ module.exports.handler = async function handler(event, context) {
       try {
         const db = await loadDb(token);
         const n0 = db.notifications.length;
-        const { out, actingUid } = bot.handleUpdate(db, { ...makeCtx(auth, null), raffleMembership: await directRaffleMembership(body) }, body);
-        const joined = raffleJoinedUser(body);
-        if (joined) out.push({ method: 'raffleCheck', chat_id: joined });
+        const { out, actingUid } = bot.handleUpdate(db, makeCtx(auth, null), body);
         out.push(...bot.pushNotifications(db, db.notifications.slice(n0), actingUid));
         await s3('PUT', DB_KEY, token, JSON.stringify(db));
         await tgSend(out, token, makeCtx(auth, null), bot);
@@ -688,7 +664,7 @@ module.exports.handler = async function handler(event, context) {
       let out = [];
       if (path === '/api/tg/relay' && body.update) {
         const n0 = db.notifications.length;
-        const r = bot.handleUpdate(db, { ...makeCtx(auth, null), raffleMembership: body.raffleMembership }, body.update);
+        const r = bot.handleUpdate(db, makeCtx(auth, null), body.update);
         out = r.out.concat(bot.pushNotifications(db, db.notifications.slice(n0), r.actingUid));
       }
       const queue = db.tgOutbox || [];

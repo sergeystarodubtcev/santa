@@ -324,7 +324,7 @@ test('снятие с одной волны сохраняет пары и ан�
   assert.equal(db.participations[ids[0]].moderation, 'approved');
 });
 
-test('розыгрыш: подписка на Specialty Кофеёк и один номер за каждую волну', () => {
+test('розыгрыш: один номер за каждую отмеченную отправку без подписки', () => {
   const db = core.emptyDb();
   const ids = [0, 1, 2].map((i) => user(db, i));
   db.users[0].tgChatId = 902;
@@ -343,26 +343,19 @@ test('розыгрыш: подписка на Specialty Кофеёк и один
   assert.equal(outgoing.length, 1);
   assert.match(outgoing[0].text, /Розыгрыш Тайного Санты/);
   assert.match(outgoing[0].text, /10 декабря в 23:59/);
-  assert.deepEqual(outgoing[0].reply_markup.inline_keyboard.flat().map((button) => button.url || button.callback_data), [
-    'https://t.me/speccof', 'raffle:check',
-  ]);
+  assert.equal(outgoing[0].reply_markup, undefined);
+  assert.doesNotMatch(outgoing[0].text, /подпис|Specialty/i);
   const afterAnnounce = db.notifications.length;
   call(db, 'POST', '/api/admin/raffle/announce', {}, admin);
   assert.equal(db.notifications.length, afterAnnounce);
-  assert.ok(buttons(msg(db, 902, '/start raffle')).includes('raffle:check'));
-  assert.ok(!buttons(press(db, 902, 'raffle:check', 'missing')).includes('raffle:claim'));
-  assert.ok(!buttons(press(db, 902, 'raffle:claim', 'unavailable')).includes('raffle:claim'));
-  press(db, 902, 'raffle:claim', 'missing');
-  assert.deepEqual(call(db, 'GET', '/api/raffle', null, as(ids[0])).tickets, []);
-  assert.throws(() => call(db, 'POST', '/api/raffle/join', { raffleVerifiedChat: 902 }, as(ids[0])), /подтвердите/i);
-  assert.match(texts(press(db, 902, 'raffle:check', 'verified')), /Волна 1 — №1/);
-  assert.match(texts(press(db, 902, 'raffle:claim', 'verified')), /Волна 1 — №1/);
+  assert.match(texts(msg(db, 902, '/start raffle')), /Волна 1 — №1/);
+  const legacy = press(db, 902, 'raffle:check', 'missing', { message_id: 902 });
+  assert.match(texts(legacy), /Волна 1 — №1/);
+  assert.doesNotMatch(texts(legacy), /подпис|Specialty/i);
+  assert.deepEqual(legacy.out.find((item) => item.method === 'editMessageReplyMarkup').reply_markup.inline_keyboard, []);
   call(db, 'POST', '/api/sent', { round: 2 }, as(ids[0]));
   call(db, 'POST', '/api/sent', { round: 2 }, as(ids[0]));
-  const firstUser = db.users[0];
-  assert.equal(core.reconcileRaffleUser(db, ctx, firstUser, 'missing', true).kind, 'subscribe');
-  assert.deepEqual(core.reconcileRaffleUser(db, ctx, firstUser, 'verified', true).tickets.map((t) => t.number), [2]);
-  assert.equal(core.reconcileRaffleUser(db, ctx, firstUser, 'verified', false).kind, 'skip');
+  assert.equal(core.reconcileRaffleUser(db, ctx, db.users[0], false).kind, 'skip');
   assert.deepEqual(call(db, 'GET', '/api/raffle', null, as(ids[0])).tickets, [{ round: 1, number: 1 }, { round: 2, number: 2 }]);
   const menu = msg(db, 902, '🎁 Розыгрыш');
   assert.match(texts(menu), /10 декабря в 23:59/);
@@ -385,7 +378,7 @@ test('розыгрыш: подписка на Specialty Кофеёк и один
   assert.throws(() => call(db, 'POST', '/api/admin/raffle/draw', { count: 2 }, admin), /уже проведён/);
 });
 
-test('старые билеты сохраняются, автоматический и админский обходы выдачи закрыты', () => {
+test('ранее выданный номер участвует, пропущенная отправка учитывается перед розыгрышем, поздняя не учитывается', () => {
   const db = core.emptyDb();
   const ids = [0, 1, 2, 3].map((i) => user(db, i));
   call(db, 'POST', '/api/admin/shuffle', {}, admin);
@@ -404,9 +397,15 @@ test('старые билеты сохраняются, автоматическ
   call(db, 'POST', '/api/admin/pair-status', { santaId: ids[2], status: 'sent' }, admin);
   call(db, 'POST', '/api/admin/pickup', { santaId: ids[3], code: '1234' }, admin);
   assert.equal(call(db, 'POST', '/api/admin/raffle/sync', {}, admin).added, 0);
-  assert.deepEqual(db.raffle.tickets.map((ticket) => ticket.number), [47]);
-  assert.ok(ids.slice(2).every((id) => db.notifications.some((n) => n.userId === id && n.action === 'raffle-invite')));
-  assert.throws(() => call(db, 'POST', '/api/admin/raffle/draw', { count: 2 }, admin), /больше/);
+  assert.deepEqual(db.raffle.tickets.map((ticket) => ticket.number), [47, 48, 49]);
+  assert.ok(ids.slice(2).every((id) => db.notifications.some((n) => n.userId === id && n.action === 'raffle-awarded')));
+  const previous = db.pairs.find((pair) => pair.santaId === ids[0]);
+  previous.status = 'assigned';
+  previous.sentAt = null;
+  delete db.raffle.entries[ids[0]];
+  db.raffle.tickets.pop();
+  const draw = call(db, 'POST', '/api/admin/raffle/draw', { count: 3 }, admin).draw;
+  assert.deepEqual(draw.winners.map(({ number }) => number).sort(), [47, 48, 49]);
 });
 
 test('регистрация из розыгрыша закрепляет новые реквизиты и открывает условия', () => {

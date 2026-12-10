@@ -189,7 +189,7 @@ if [ -n "$TG_USERNAME" ]; then
   elif [ "$TG_MODE" = "webhook" ]; then
     curl -fsS "https://api.telegram.org/bot$TG_BOT_TOKEN/setWebhook" \
       --data-urlencode "url=https://$DOMAIN/api/tg/webhook" -d "secret_token=$HOOK_SECRET" \
-      --data-urlencode 'allowed_updates=["message","callback_query","chat_member"]' | jq -c '{ok, description}'
+      --data-urlencode 'allowed_updates=["message","callback_query"]' | jq -c '{ok, description}'
   else
     # Режим опроса: вебхук выключаем (накопившиеся сообщения не теряются), функция забирает их сама раз в минуту
     curl -fsS "https://api.telegram.org/bot$TG_BOT_TOKEN/deleteWebhook" | jq -c '{ok, description}'
