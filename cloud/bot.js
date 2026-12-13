@@ -50,6 +50,7 @@ const REPORT_REMINDER_TITLE = '📣 Напоминания Тайного Сан
 const isReportUpdate = (update) => REPORT_COMMAND.test(update?.message?.text?.trim() || '')
   || /^(?:report:\d+|report:remind:\d+)$/.test(update?.callback_query?.data || '');
 const isReportReminderSend = (update) => /^report:send:\d+$/.test(update?.callback_query?.data || '');
+const isDossierChatUpdate = (update) => /^dossier-chat:/.test(update?.callback_query?.data || '');
 const dailyReportSlot = (now) => {
   const day = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
   return { day, at: Date.parse(day + 'T17:00:00+03:00') };
@@ -166,7 +167,7 @@ function createBot({ core, secret, siteUrl, username }) {
         `   Пожелания: ${esc(rp.wishes || '—')}`, `   Статус: ${pst(x)}`);
     }
     for (const x of ins) L.push('', `🎁 <b>Ему дарит</b> (${rn(x)}-я волна${wst(rn(x))}): ${who(x.santaId)}`, `   Статус: ${pst(x)}`);
-    const msgs = (db.messages || []).filter((m) => m.santaId === uid || m.recipientId === uid);
+    const msgs = dossierMessages(db, uid);
     if (msgs.length) L.push('', `💬 Анонимная переписка: ${msgs.length} ${core.plural(msgs.length, 'сообщение', 'сообщения', 'сообщений')}`);
     const t = L.join('\n');
     return t.length > 4000 ? t.slice(0, 3990) + '…' : t;
@@ -180,12 +181,66 @@ function createBot({ core, secret, siteUrl, username }) {
     }
     out.push(dossierMsg(db, chatId, list[0].id));
   }
-  // досье + кнопки «📬 Прикрепить код получения» для его неполученных подарков
+  function dossierMessages(db, uid) {
+    return (db.messages || []).filter((m) => m.santaId === uid || m.recipientId === uid);
+  }
+
   function dossierMsg(db, chatId, uid) {
     const ins = db.pairs.filter((x) => x.recipientId === uid && !x.failed && x.status !== 'received' && ['drawn', 'closed'].includes(((db.waves || []).find((w) => w.n === core.pairRound(x)) || {}).status));
     const rows = ins.map((x) => [[`📬 Прикрепить ему код получения${ins.length > 1 ? ` (${core.pairRound(x)}-я волна)` : ''}`, `adm:pk:${uid}:${core.pairRound(x)}`]]);
+    if (db.users.some((u) => u.id === uid)) rows.push([['💬 Посмотреть переписку', `dossier-chat:open:${uid}`]]);
     rows.push([['Закрыть досье', 'adm:inboxclose']]);
     return { chat_id: chatId, text: dossier(db, uid), reply_markup: ib(rows) };
+  }
+
+  const DOSSIER_CHAT_TITLE = '💬 Анонимная переписка';
+  function dossierChat(db, out, chatId, cb) {
+    const [, action, id, offset] = cb.data.split(':');
+    const source = supportPanelOf(cb.message);
+    if (action === 'close') return removeSupportPanel(out, chatId, source);
+    if (action === 'photo') {
+      const photo = (db.messages || []).find((m) => m.id === id)?.tgPhoto;
+      if (!photo) { out[0].text = 'Фото больше недоступно.'; return; }
+      out.push({ method: 'sendPhoto', chat_id: chatId, photo, protect_content: true,
+        reply_markup: ib([[['← К переписке', 'dossier-chat:close']]]) });
+      return;
+    }
+    if (action !== 'open' && action !== 'page') return;
+    const user = db.users.find((u) => u.id === id);
+    if (!user) { out[0].text = 'Участник больше недоступен.'; return; }
+
+    const perPage = 3;
+    const messages = dossierMessages(db, id);
+    const lastPage = Math.max(0, Math.ceil(messages.length / perPage) - 1);
+    const page = Math.max(0, Math.min(lastPage, Number.parseInt(offset, 10) || 0));
+    const end = messages.length - page * perPage;
+    const start = Math.max(0, end - perPage);
+    const name = (uid) => {
+      const account = db.users.find((u) => u.id === uid);
+      if (!account) return 'Аккаунт удалён';
+      return esc([account.name, account.tg && '@' + account.tg].filter(Boolean).join(' · ') || 'Участник');
+    };
+    const lines = [DOSSIER_CHAT_TITLE + ' · ' + name(id)];
+    const rows = [];
+    if (!messages.length) lines.push('', 'Сохранённых сообщений пока нет.');
+    else lines.push(`Сообщения ${start + 1}–${end} из ${messages.length} · время московское`);
+    messages.slice(start, end).forEach((m, i) => {
+      const number = start + i + 1;
+      const santa = name(m.santaId);
+      const recipient = name(m.recipientId);
+      const direction = m.from === 'santa' ? `${santa} (Санта) → ${recipient}` : `${recipient} (получатель) → ${santa}`;
+      lines.push('', `<b>№${number} · Волна ${core.pairRound(m)} · ${fmtDT(m.at) || 'время неизвестно'}</b>`, direction);
+      if (m.text) lines.push(esc(m.text));
+      if (m.tgPhoto) rows.push([[`📷 Фото к сообщению №${number}`, `dossier-chat:photo:${m.id}`]]);
+    });
+    const pages = [];
+    if (page < lastPage) pages.push(['← Раньше', `dossier-chat:page:${id}:${page + 1}`]);
+    if (page > 0) pages.push(['Новее →', `dossier-chat:page:${id}:${page - 1}`]);
+    if (pages.length) rows.push(pages);
+    rows.push([['← К досье', 'dossier-chat:close']]);
+    const panel = action === 'page' && cb.message.text?.startsWith(DOSSIER_CHAT_TITLE) ? source : null;
+    showSupportPanel(out, chatId, panel, lines.join('\n'), ib(rows));
+    if (!panel) out.at(-1).protect_content = true;
   }
 
   const WST = { open: '📝 идёт запись', drawing: '🎲 ждёт вашего подтверждения', drawn: '✅ пары у участников', closed: '⏹ остановлена' };
@@ -1866,6 +1921,9 @@ function createBot({ core, secret, siteUrl, username }) {
       } else if (REPORT_REMINDER.test(d) && isAdmin(db, chatId) && from.id === chatId) {
         const [, action, page] = d.match(REPORT_REMINDER);
         admReportReminder(db, ctx, out, chatId, msg, action, Number(page));
+      } else if (isDossierChatUpdate(update)) {
+        if (from.id === chatId && isAdmin(db, chatId)) dossierChat(db, out, chatId, cb);
+        else out[0].text = 'Переписка доступна только организаторам.';
       } else if (d.startsWith('adm:') && isAdmin(db, chatId)) {
         const panel = supportPanelOf(msg);
         const navigating = panel && ADM_NAV.has(d.split(':')[1]);
@@ -2313,4 +2371,4 @@ function createBot({ core, secret, siteUrl, username }) {
 
 // подпись ссылки на картинку для Telegram (Telegram сам скачивает фото по ссылке)
 const imgSig = (secret, id) => crypto.createHmac('sha256', String(secret)).update('img:' + id).digest('hex').slice(0, 32);
-module.exports = { createBot, isReportUpdate, isReportReminderSend, dailyReportSlot, MAIN_KB, imgSig };
+module.exports = { createBot, isReportUpdate, isReportReminderSend, isDossierChatUpdate, dailyReportSlot, MAIN_KB, imgSig };
