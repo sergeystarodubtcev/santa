@@ -161,6 +161,50 @@ test('бот организатора: «🔎 Досье» по @нику — к
   assert.ok(!stranger.some((o) => /Досье/.test(o.text || '')));
 });
 
+test('переписка из досье: волны, обе роли, фото, перелистывание и проверка прав', () => {
+  const { db, ids } = seed();
+  const [uid] = ids;
+  const outgoing = pairOf(db, uid);
+  const incoming = db.pairs.find((p) => p.recipientId === uid);
+  call(db, 'POST', '/api/msg', { to: 'recipient', round: 1, text: '<трек>' }, { userId: uid });
+  call(db, 'POST', '/api/msg', { to: 'santa', round: 1, text: 'Фото с подписью', tgPhoto: 'telegram-photo' },
+    { userId: outgoing.recipientId, telegram: true });
+  db.messages.push(
+    { id: 'wave2', round: 2, santaId: incoming.santaId, recipientId: uid, from: 'santa', text: 'Другая волна', at: clock + 1 },
+    { id: 'last', round: 1, santaId: incoming.santaId, recipientId: uid, from: 'recipient', text: 'Спасибо', at: clock + 2 },
+    { id: 'other', round: 1, santaId: outgoing.recipientId, recipientId: incoming.santaId, from: 'santa', text: 'Чужой чат', at: clock + 3 },
+  );
+  db.tgAdmins = [990];
+  const chat = { id: 990, type: 'private' };
+  const run = (update) => bot.handleUpdate(db, ctx, update).out;
+  const click = (data, message = {}, from = 990) => run({ callback_query: {
+    id: 'c', data, from: { id: from }, message: { chat, message_id: 50, ...message },
+  } });
+  const buttons = (item) => item.reply_markup.inline_keyboard.flat();
+  const dossier = run({ message: { chat, from: { id: 990 }, text: '/who @chat_u0' } })[0];
+  const openButton = buttons(dossier).find((button) => /Посмотреть переписку/.test(button.text));
+  const latest = click(openButton.callback_data, { text: dossier.text });
+  assert.equal(latest.length, 2, 'досье остаётся, история открывается отдельным сообщением');
+  assert.equal(latest[1].method, undefined);
+  assert.equal(latest[1].protect_content, true);
+  assert.match(latest[1].text, /Сообщения 2–4 из 4/);
+  assert.match(latest[1].text, /Волна 2[\s\S]*\(Санта\) → Чат0[\s\S]*Другая волна/);
+  assert.match(latest[1].text, /\(получатель\) → Чат0[\s\S]*Фото с подписью/);
+  assert.doesNotMatch(latest[1].text, /Чужой чат/);
+  const older = click(buttons(latest[1]).find((button) => /Раньше/.test(button.text)).callback_data, { text: latest[1].text });
+  assert.equal(older[1].method, 'editMessageText');
+  assert.match(older[1].text, /&lt;трек&gt;/);
+  const photoAction = buttons(latest[1]).find((button) => /Фото/.test(button.text)).callback_data;
+  assert.equal(click(photoAction)[1].photo, 'telegram-photo');
+  assert.equal(click(buttons(latest[1]).at(-1).callback_data)[1].method, 'deleteMessage');
+  for (const action of [openButton.callback_data, photoAction]) {
+    const stranger = click(action, { chat: { id: 701, type: 'private' } }, 701);
+    assert.equal(stranger.length, 1);
+    assert.match(stranger[0].text, /только организаторам/);
+    assert.equal(click(action, {}, 701).length, 1);
+  }
+});
+
 test('организаторам приходит уведомление о правке анкеты и «дополнить пожелания» — что было и что стало', () => {
   const { db, ids } = seed();
   const n0 = db.notifications.length;
