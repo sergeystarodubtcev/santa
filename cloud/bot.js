@@ -201,7 +201,7 @@ function createBot({ core, secret, siteUrl, username }) {
     if (action === 'photo') {
       const photo = (db.messages || []).find((m) => m.id === id)?.tgPhoto;
       if (!photo) { out[0].text = 'Фото больше недоступно.'; return; }
-      out.push({ method: 'sendPhoto', chat_id: chatId, photo, protect_content: true,
+      out.push({ method: 'sendPhoto', chat_id: chatId, photo,
         reply_markup: ib([[['← К переписке', 'dossier-chat:close']]]) });
       return;
     }
@@ -240,7 +240,6 @@ function createBot({ core, secret, siteUrl, username }) {
     rows.push([['← К досье', 'dossier-chat:close']]);
     const panel = action === 'page' && cb.message.text?.startsWith(DOSSIER_CHAT_TITLE) ? source : null;
     showSupportPanel(out, chatId, panel, lines.join('\n'), ib(rows));
-    if (!panel) out.at(-1).protect_content = true;
   }
 
   const WST = { open: '📝 идёт запись', drawing: '🎲 ждёт вашего подтверждения', drawn: '✅ пары у участников', closed: '⏹ остановлена' };

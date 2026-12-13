@@ -186,7 +186,7 @@ test('переписка из досье: волны, обе роли, фото,
   const latest = click(openButton.callback_data, { text: dossier.text });
   assert.equal(latest.length, 2, 'досье остаётся, история открывается отдельным сообщением');
   assert.equal(latest[1].method, undefined);
-  assert.equal(latest[1].protect_content, true);
+  assert.equal(latest[1].protect_content, undefined);
   assert.match(latest[1].text, /Сообщения 2–4 из 4/);
   assert.match(latest[1].text, /Волна 2[\s\S]*\(Санта\) → Чат0[\s\S]*Другая волна/);
   assert.match(latest[1].text, /\(получатель\) → Чат0[\s\S]*Фото с подписью/);
@@ -195,7 +195,9 @@ test('переписка из досье: волны, обе роли, фото,
   assert.equal(older[1].method, 'editMessageText');
   assert.match(older[1].text, /&lt;трек&gt;/);
   const photoAction = buttons(latest[1]).find((button) => /Фото/.test(button.text)).callback_data;
-  assert.equal(click(photoAction)[1].photo, 'telegram-photo');
+  const photo = click(photoAction)[1];
+  assert.equal(photo.photo, 'telegram-photo');
+  assert.equal(photo.protect_content, undefined);
   assert.equal(click(buttons(latest[1]).at(-1).callback_data)[1].method, 'deleteMessage');
   for (const action of [openButton.callback_data, photoAction]) {
     const stranger = click(action, { chat: { id: 701, type: 'private' } }, 701);
