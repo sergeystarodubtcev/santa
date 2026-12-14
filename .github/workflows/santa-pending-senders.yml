@@ -1,0 +1,57 @@
+name: Read current Santa senders
+on:
+  push:
+    branches: [codex/santa-admin-verify]
+    paths: [.github/workflows/santa-pending-senders.yml]
+permissions:
+  contents: read
+jobs:
+  recipients:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read current assignments and encrypt the result
+        env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          AUDIT_PUBLIC_KEY: 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FROEFNSUlCQ2dLQ0FRRUFzUnNqVUZRS1N0R0tEcnNPU1ZaNQozdU5aWjVuWFRxR2dYTjh4enY1V0gxdFZJYStZU2tqR0prK0xNcDhMb0RXWGkvODVhd0luOE5ZNG9PRlA4cG4vCjVtaUZKUGxPSnE4OUExTVRPWHR3M3EyY3hQT0E1ZUE0cXBiQzdyZVVOYlhBQWVBWnFwWjIrRWJJU3NnT0xJUCsKaEh3VWU5a0ZKT1dOSFFHVkJzWlUySE12WVVQV3JJb3REWDBlS2IzdFp0L1ZIYVcrN0lRdEZpWER1RFdsY1dBRQo4dzFFQmVCUTJ5RkJjQ0ROdEtNeGUrN0dsYUs5cDE4TzBOazNsdUlpSU9MNGxaTDB5czBDRThsck5pcHQ3UGY0CkNWS01zZ1dmRE5QSVRCWld1R3BkM0txQUhvWmdxeFdYS1Y1ZU5uZzgrUWtLYmFMTFFQdCtsSmM3TnF6U0ViVTYKUVFJREFRQUIKLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=='
+        run: |
+          node <<'JS'
+          const { createCipheriv, publicEncrypt, randomBytes } = require('node:crypto');
+          const origin = 'https://santa.speccof.ru';
+          async function request(path, options) {
+            const response = await fetch(origin + path, { ...options, signal: AbortSignal.timeout(20000) });
+            if (!response.ok) throw new Error(path + ' returned ' + response.status);
+            return response.json();
+          }
+          (async () => {
+            const { token } = await request('/api/admin/login', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ password: process.env.ADMIN_PASSWORD }),
+            });
+            const state = await request('/api/admin/state', { headers: { Authorization: 'Bearer ' + token } });
+            const waves = new Set(state.waves.filter((w) => w.confirmedAt).map((w) => w.n));
+            const accounts = new Map(state.users.map((user) => [user.id, user]));
+            const byRecipient = new Map();
+            for (const pair of state.pairs) {
+              const round = Number(pair.round) || 1;
+              if (!waves.has(round) || pair.failed || pair.status !== 'assigned') continue;
+              const account = accounts.get(pair.santaId);
+              let entry = byRecipient.get(pair.santaId);
+              if (!entry) {
+                const tg = account?.tg;
+                entry = { label: tg && !/^tg\d+$/i.test(tg) ? '@' + tg.replace(/^@/, '') : (account?.name || 'Участник без ника'), rounds: [] };
+                byRecipient.set(pair.santaId, entry);
+              }
+              entry.rounds.push(round);
+            }
+            const list = [...byRecipient.values()].sort((a, b) => a.label.localeCompare(b.label, 'ru'));
+            const at = new Date().toISOString();
+            const key = randomBytes(32);
+            const iv = randomBytes(12);
+            const cipher = createCipheriv('aes-256-gcm', key, iv);
+            const data = Buffer.concat([cipher.update(JSON.stringify({ at, list }), 'utf8'), cipher.final()]);
+            const pub = Buffer.from(process.env.AUDIT_PUBLIC_KEY, 'base64');
+            const encryptedKey = publicEncrypt({ key: pub, oaepHash: 'sha256' }, key);
+            console.log('SANTA_RECIPIENTS_ENCRYPTED=' + [encryptedKey, iv, cipher.getAuthTag(), data].map((x) => x.toString('base64')).join('.'));
+          })().catch((err) => { console.error(err.message); process.exitCode = 1; });
+          JS
