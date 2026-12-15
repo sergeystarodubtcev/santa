@@ -1,0 +1,37 @@
+name: Verify the requested Santa ChatGPT connection
+on:
+  push:
+    branches: [codex/santa-admin-verify]
+    paths: [.github/workflows/santa-codex-live-check.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          node <<'JS'
+          const site='https://santa.speccof.ru';
+          const testText='Проверка подключения ChatGPT. Подтвердите организатору, что сайт, бот и расписание подключены. Этот запрос не меняет сайт.';
+          const query=async (path, body, token)=>{
+            const headers={'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})};
+            const r=await fetch(site+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)});
+            if(!r.ok)throw Error(path+' returned '+r.status);
+            return r.json();
+          };
+          (async()=>{
+            const {token}=await query('/api/admin/login',{password:process.env.ADMIN_PASSWORD});
+            const before=await query('/api/admin/codex-requests',null,token);
+            if(!before.available||!before.enabled) throw Error('Owner or active queue not available');
+            if(before.requests.some(r=>r.text===testText||['queued','working'].includes(r.status))) {
+              console.log('SANTA_CODEX_CHECK_SKIPPED');return;
+            }
+            const after=await query('/api/admin/codex-requests',{text:testText},token);
+            const added=after.requests.find(r=>r.text===testText);
+            if(added?.status!=='queued')throw Error('Smoke request not found in queue');
+            console.log('SANTA_CODEX_CHECK_QUEUED='+added.id);
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
