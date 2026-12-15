@@ -203,9 +203,22 @@
             <button class="btn btn-gold" type="submit">Сохранить настройки</button>
           </form>
 
+          <details class="card" data-codex-requests>
+            <summary>ChatGPT</summary>
+            <form class="form" data-codex-form>
+              <p class="muted" data-codex-status role="status">Откройте, чтобы посмотреть очередь.</p>
+              <label>Что изменить на сайте или в боте<textarea name="request" maxlength="3500" rows="3" required></textarea></label>
+              <div class="actions">
+                <button type="submit" class="btn btn-primary">Сохранить запрос</button>
+                <button type="button" class="btn btn-ghost" data-codex-toggle disabled>Отключить проверку</button>
+              </div>
+            </form>
+            <ul data-codex-recent></ul>
+          </details>
+
           <div class="card">
             <h3>🤖 Telegram-бот</h3>
-            <p class="muted" style="font-size:14px">Чтобы бот присылал вам новые анкеты, удаления, обращения в «Помощь» и тех, кто не успевает отправить подарок, напишите ему <code>/admin пароль-админки</code>. Рассылки — в блоке «📣 Уведомления» ниже.</p>
+            <p class="muted" style="font-size:14px">Чтобы бот присылал вам обращения и обновления по задержкам, напишите ему <code>/admin пароль-админки</code>.</p>
           </div>
 
           <div class="card">
@@ -222,7 +235,7 @@
         <details class="card bc fold" style="margin-top:18px">
           <summary><h3>📣 Уведомления</h3><span class="fold-hint">Разослать участникам и посмотреть отправленные</span><span class="fold-arrow" aria-hidden="true">▾</span></summary>
           <div class="noform-ask">
-            <div><b>❓ Без анкеты: <span data-noform-count>0</span></b><span class="muted" data-noform-sub>Бот спросит «Будете участвовать?» с кнопками «Заполнить анкету» и «Удалить аккаунт». Обычно это приходит само через сутки после регистрации.</span></div>
+            <div><b>❓ Без анкеты: <span data-noform-count>0</span></b><span class="muted" data-noform-sub>Бот спросит «Будете участвовать?» после нажатия «Спросить сейчас».</span></div>
             <button class="btn btn-gold btn-sm" type="button" data-noform-ask>📨 Спросить сейчас</button>
           </div>
           <details class="chat-list" data-cl>
@@ -387,6 +400,6 @@
   <script src="js/core.js?v=20261215c"></script>
   <script src="js/api.js?v=20261130a"></script>
   <script src="js/fx.js?v=20261210a"></script>
-  <script src="js/admin.js?v=20261215c"></script>
+  <script src="js/admin.js?v=20261215d"></script>
 </body>
 </html>

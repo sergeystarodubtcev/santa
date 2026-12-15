@@ -24,6 +24,7 @@ jobs:
       YC_SA_KEY: ${{ secrets.YC_SA_KEY }}
       ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
       TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      CODEX_BRIDGE_SECRET: ${{ secrets.CODEX_BRIDGE_SECRET }}
       RESET_WATCH: ${{ inputs.reset_watch || 'false' }}
       CUSTOM_DOMAIN: santa.speccof.ru
       DNS_ZONE: speccof.ru

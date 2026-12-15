@@ -9,6 +9,7 @@
  * Всё про участников (регистрация, анкета, отправка) идёт через core.handle — те же проверки, что на сайте.
  */
 const crypto = require('node:crypto');
+const codexRequests = require('./codex-requests.js');
 let Cities = null;
 try { Cities = require('./cities.js'); } catch (e) { try { Cities = require('../public/js/cities.js'); } catch (e2) { /* без проверки города */ } }
 
@@ -56,6 +57,14 @@ const isFollowupReply = (db, update) => {
   return message?.chat?.type === 'private' && message.from?.id === message.chat.id
     && db.tgState?.[message.chat.id]?.flow === 'shipment-reply'
     && !text.startsWith('/') && !Object.values(BTN).includes(text);
+};
+const isCodexRequestUpdate = (db, update) => {
+  const message = update?.message;
+  const text = message?.text?.trim() || '';
+  if (!text || message.chat?.type !== 'private' || message.from?.id !== message.chat.id || codexRequests.owner(db) !== message.chat.id) return false;
+  return ['отключить проверку', 'включить проверку'].includes(text.toLowerCase())
+    || (db.tgState?.[message.chat.id]?.flow === 'codex-request'
+      && !text.startsWith('/') && !Object.values(BTN).includes(text) && !Object.values(ADM).includes(text));
 };
 const dailyReportSlot = (now) => {
   const day = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
@@ -539,11 +548,12 @@ function createBot({ core, secret, siteUrl, username }) {
     }
   }
 
-  function admMenu(out, chatId, panel) {
+  function admMenu(db, out, chatId, panel) {
     showSupportPanel(out, chatId, panel, '⚙️ <b>Админка Тайного Санты</b>', ib([
       [[ADM.status, 'adm:st'], [ADM.who, 'adm:search']],
       [[ADM.inbox, 'adm:inbox'], ['📋 Отчёт', 'report:0']],
       [['🎁 Задержки отправки', 'fu:list:0']],
+      ...(codexRequests.owner(db) === chatId ? [[['ChatGPT', 'codex:open']]] : []),
       [[ADM.send, 'adm:send'], ['🛡 Модерация', 'adm:moderation']],
       [['Участник: пары и уведомления', 'adm:manage'], ['🔔 Мои уведомления', 'adm:alerts']],
       [['🎁 Розыгрыш', siteUrl + '/admin.html#raffle'], ['🏆 Итоги', 'raffle:results']],
@@ -1762,7 +1772,19 @@ function createBot({ core, secret, siteUrl, username }) {
     // ----- кнопки под сообщениями -----
     if (cb) {
       const d = cb.data || '';
-      if (d.startsWith('fu-reply:')) {
+      if (d === 'codex:open' || d === 'codex:enable') {
+        if (from.id !== chatId || codexRequests.owner(db) !== chatId) {
+          out[0].text = 'Доступно владельцу бота.';
+          return { out, actingUid };
+        }
+        if (d === 'codex:enable') codexRequests.toggle(db, chatId, true);
+        db.tgState[chatId] = { flow: 'codex-request' };
+        const active = codexRequests.view(db).enabled;
+        showSupportPanel(out, chatId, supportPanelOf(msg),
+          '💬 <b>ChatGPT</b>\nНапишите, что нужно поменять в боте или на сайте. Можно отправить несколько запросов подряд.\n\n'
+          + (active ? 'Проверка каждые два часа. Пауза с 02:00 до 10:00 по Москве.' : 'Проверка выключена. Запросы сохранятся в очереди.'),
+          ib([...(active ? [] : [[['Включить проверку', 'codex:enable']]]), [['← Админка', 'adm:home']]]));
+      } else if (d.startsWith('fu-reply:')) {
         const [, wave, recipientId] = d.split(':');
         const row = from.id === chatId && u0 && core.shipmentFollowupRows(db)
           .find((r) => r.santaId === u0.id && r.round === Number(wave)
@@ -1851,7 +1873,7 @@ function createBot({ core, secret, siteUrl, username }) {
         const panel = supportPanelOf(msg);
         discardHelpDraft(db, out, chatId, panel);
         delete db.tgState[chatId];
-        admMenu(out, chatId, panel);
+        admMenu(db, out, chatId, panel);
       } else if (['chat', 'chat:s', 'chat:r'].includes(d)) {
         chatMenu(db, ctx, out, chatId, d.split(':')[1]);
       } else if (d === 'raffle:results') {
@@ -2083,6 +2105,21 @@ function createBot({ core, secret, siteUrl, username }) {
       else out.push({ chat_id: chatId, text: 'Отчёт доступен организаторам.' });
       return { out, actingUid };
     }
+    if (codexRequests.owner(db) === chatId && from.id === chatId
+        && ['отключить проверку', 'включить проверку'].includes(text.toLowerCase())) {
+      const enabled = text.toLowerCase() === 'включить проверку';
+      codexRequests.toggle(db, chatId, enabled);
+      out.push({ chat_id: chatId, text: enabled ? 'Проверка запросов ChatGPT включена.' : 'Проверка запросов ChatGPT отключена. Запросы сохранены.',
+        reply_markup: ib([[['ChatGPT', 'codex:open']]]) });
+      return { out, actingUid };
+    }
+    if (st?.flow === 'codex-request' && codexRequests.owner(db) === chatId && from.id === chatId && text
+        && !text.startsWith('/') && !Object.values(BTN).includes(text) && !Object.values(ADM).includes(text)) {
+      const request = codexRequests.add(db, ctx, chatId, text, 'telegram', msg.message_id);
+      db.tgState[chatId] = { flow: 'codex-request' };
+      out.push({ chat_id: chatId, text: request ? `Сохранил запрос №${request.id}. Можно сразу прислать следующий.` : 'Очередь заполнена. Дождитесь ответа по предыдущим запросам.' });
+      return { out, actingUid };
+    }
     if (u0 && isFollowupReply(db, update)) {
       try {
         const photo = update.message.photo?.at(-1)?.file_id;
@@ -2147,8 +2184,8 @@ function createBot({ core, secret, siteUrl, username }) {
       const pw = text.split(/\s+/).slice(1).join(' ');
       if (ctx.checkAdmin(pw)) {
         if (!db.tgAdmins.includes(chatId)) db.tgAdmins.push(chatId);
-        out.push({ chat_id: chatId, reply_markup: ADMIN_KB, text: '🔐 Готово, вы админ. Буду присылать сюда новые анкеты на модерацию, всё про удаление аккаунтов и перестройку пар, обращения в «Помощь администратора» и тех, кто не успевает отправить подарок.\nОтветить человеку: /reply @ник текст' });
-        admMenu(out, chatId);
+        out.push({ chat_id: chatId, reply_markup: ADMIN_KB, text: '🔐 Готово, вы админ. Сюда приходят новые анкеты, обращения и обновления по задержкам.\nОтветить человеку: /reply @ник текст' });
+        admMenu(db, out, chatId);
       } else out.push({ chat_id: chatId, text: 'Неверный пароль администратора.' });
       return { out, actingUid };
     }
@@ -2169,7 +2206,7 @@ function createBot({ core, secret, siteUrl, username }) {
     if (text === ADM.menu && isAdmin(db, chatId)) {
       discardHelpDraft(db, out, chatId);
       delete db.tgState[chatId];
-      admMenu(out, chatId);
+      admMenu(db, out, chatId);
       return { out, actingUid };
     }
     if ((text === ADM.inbox || text === '/supportinbox') && isAdmin(db, chatId)) {
@@ -2475,4 +2512,4 @@ function createBot({ core, secret, siteUrl, username }) {
 
 // подпись ссылки на картинку для Telegram (Telegram сам скачивает фото по ссылке)
 const imgSig = (secret, id) => crypto.createHmac('sha256', String(secret)).update('img:' + id).digest('hex').slice(0, 32);
-module.exports = { createBot, isReportUpdate, isDossierChatUpdate, isFollowupSend, isFollowupReply, dailyReportSlot, MAIN_KB, imgSig };
+module.exports = { createBot, isReportUpdate, isDossierChatUpdate, isFollowupSend, isFollowupReply, isCodexRequestUpdate, dailyReportSlot, MAIN_KB, imgSig };

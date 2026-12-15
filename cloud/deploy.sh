@@ -77,6 +77,7 @@ echo "Загружено файлов сайта: $n"
 FN_DIR="$(mktemp -d)"
 cp cloud/index.js "$FN_DIR/index.js"
 cp cloud/bot.js "$FN_DIR/bot.js"
+cp cloud/codex-requests.js "$FN_DIR/codex-requests.js"
 cp cloud/raffle-post.js "$FN_DIR/raffle-post.js"
 cp cloud/raffle-membership.js "$FN_DIR/raffle-membership.js"
 cp public/js/core.js "$FN_DIR/core.js"
@@ -85,6 +86,7 @@ echo '{"name":"kofesanta-api","private":true}' > "$FN_DIR/package.json"
 yc serverless function get --name santa-api >/dev/null 2>&1 || yc serverless function create --name santa-api >/dev/null
 ENV_ARGS=(--environment "BUCKET=$BUCKET")
 if [ -n "${ADMIN_PASSWORD:-}" ]; then ENV_ARGS+=(--environment "ADMIN_PASSWORD=$ADMIN_PASSWORD"); fi
+if [ -n "${CODEX_BRIDGE_SECRET:-}" ]; then ENV_ARGS+=(--environment "CODEX_BRIDGE_SECRET=$CODEX_BRIDGE_SECRET"); fi
 
 # Адрес сайта для ссылок из бота: свой домен, если сертификат уже выпущен, иначе адрес шлюза.
 GW_DOMAIN="$(yc serverless api-gateway get --name kofesanta --format json 2>/dev/null | jq -r '.domain // empty' || true)"
