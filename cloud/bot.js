@@ -51,6 +51,7 @@ const isReportUpdate = (update) => REPORT_COMMAND.test(update?.message?.text?.tr
   || /^(?:report:\d+|report:remind:\d+)$/.test(update?.callback_query?.data || '');
 const isReportReminderSend = (update) => /^report:send:\d+$/.test(update?.callback_query?.data || '');
 const isDossierChatUpdate = (update) => /^dossier-chat:/.test(update?.callback_query?.data || '');
+const isFollowupSend = (update) => /^fu:(apply|thanks-send):[a-f0-9]+$/.test(update?.callback_query?.data || '');
 const dailyReportSlot = (now) => {
   const day = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
   return { day, at: Date.parse(day + 'T17:00:00+03:00') };
@@ -411,6 +412,128 @@ function createBot({ core, secret, siteUrl, username }) {
     ) });
   }
 
+  function runSeasonReview(db, ctx) {
+    if (!core.seasonRecap(db, ctx.now()).closed || !db.tgAdmins?.length || db.seasonReviewAt) return [];
+    db.seasonReviewAt = ctx.now();
+    return db.tgAdmins.map((chat_id) => ({ chat_id,
+      text: '🎄 Срок отправки прошёл. Давайте разберёмся с каждым подарком, который ещё не отправили.',
+      reply_markup: ib([[['Разобрать отправки', 'fu:list:0']], [['Связаться с отправителем', 'fu:contacts:0']]]) }));
+  }
+
+  const followupBack = [['← К списку', 'fu:list:0']];
+  const followupToken = () => crypto.randomBytes(6).toString('hex');
+  const FOLLOWUP_PHRASES = [
+    ['Уточнить статус', 'Здравствуйте! Подскажите, пожалуйста, что сейчас с посылкой Тайного Санты? Если она уже в пути, отметьте отправку в боте.'],
+    ['Согласовать завтра', 'Здравствуйте! Спасибо, что предупредили. Можно отправить подарок завтра. Когда посылка будет в пути, пожалуйста, отметьте отправку в боте.'],
+    ['Уточнить дату', 'Здравствуйте! Подскажите, пожалуйста, когда сможете отправить подарок? Если что-то мешает, напишите нам, постараемся помочь.'],
+    ['Предупредить об исключении', 'Здравствуйте! Подскажите, пожалуйста, что с посылкой. Если вы не отправите подарок или не выйдете на связь, мы будем вынуждены исключить вас из Тайного Санты.'],
+  ];
+  const followupList = (db, out, chatId, panel, page = 0, contacts = false) => {
+    const pending = core.shipmentFollowupRows(db).filter((row) => row.progress === 'assigned');
+    const end = Math.max(0, Math.ceil(pending.length / 8) - 1);
+    const index = Math.min(end, Math.max(0, page));
+    const rows = pending.slice(index * 8, index * 8 + 8).map((r) =>
+      [[`${r.sender} · волна ${r.round}${r.status ? ' ✓' : ''}`, `fu:${contacts ? 'contact' : 'case'}:${r.round}:${r.santaId}`]]);
+    const nav = [];
+    const section = contacts ? 'contacts' : 'list';
+    if (index > 0) nav.push(['← Назад', `fu:${section}:${index - 1}`]);
+    if (index < end) nav.push(['Далее →', `fu:${section}:${index + 1}`]);
+    if (nav.length) rows.push(nav);
+    if (contacts) rows.push(followupBack);
+    else {
+      if (pending.length) rows.push([['Связаться с отправителем', 'fu:contacts:0']]);
+      rows.push([['Таблица отправок', siteUrl + '/admin.html#followups'], ['← Админка', 'adm:home']]);
+      if (!db.seasonThanksAt) rows.push([['Итоги участникам', 'fu:thanks']]);
+    }
+    showSupportPanel(out, chatId, panel, `🎁 <b>Задержки отправки</b>\nПодарков ждут: ${pending.length}. Разобрано: ${pending.filter((r) => r.status).length}.\n\n`
+      + (pending.length ? (contacts ? 'Выберите, кому хотите написать.' : 'Выберите отправителя и статус. Тексты можно проверить перед отправкой.') : 'Список пуст.'), ib(rows));
+  };
+
+  function showFollowupContact(db, out, chatId, panel, row) {
+    const account = db.users.find((u) => u.id === row.santaId);
+    const handle = telegramHandle(account);
+    const buttons = ib([
+      ...(handle ? [[['Открыть личный чат', `https://t.me/${handle}`]]] : []),
+      ...(account ? [[['Написать через бота', `adm:usermsg:${row.santaId}`]]] : []),
+      [['← К статусам', `fu:case:${row.round}:${row.santaId}`], ['← К отправителям', 'fu:contacts:0']],
+    ]);
+    buttons.inline_keyboard.unshift(...FOLLOWUP_PHRASES.map(([label, phrase]) => [{ text: '📋 ' + label, copy_text: { text: phrase } }]));
+    const phrases = FOLLOWUP_PHRASES.map(([label, phrase]) => `<b>${label}</b>\n${esc(phrase)}`).join('\n\n');
+    showSupportPanel(out, chatId, panel, `<b>Связаться с отправителем ${esc(row.sender)}</b> · волна ${row.round}\n\n${phrases}`, buttons);
+  }
+
+  function showFollowupDraft(db, ctx, out, chatId, st, status, date, panel) {
+    const row = core.shipmentFollowupRows(db).find((r) => r.key === st.key && r.progress === 'assigned');
+    if (!row) throw new core.SantaError(409, 'Пара изменилась или подарок уже в пути.');
+    const content = core.shipmentFollowupText(ctx, status, date);
+    const next = { flow: 'fu-preview', key: st.key, status, date, token: followupToken() };
+    db.tgState[chatId] = next;
+    const channel = (linked) => linked ? 'Telegram и личный кабинет' : 'личный кабинет';
+    const messages = [content.sender && `<b>Отправителю ${esc(row.sender)}</b> · ${channel(row.senderLinked)}\n${esc(content.sender)}\nКнопка «Я отправил подарок»`,
+      `<b>Получателю ${esc(row.recipient)}</b> · ${channel(row.recipientLinked)}\n${esc(content.recipient)}`].filter(Boolean);
+    showSupportPanel(out, chatId, panel, `<b>Предпросмотр · волна ${row.round}</b>\n\n${messages.join('\n\n')}`,
+      ib([[['Сохранить и отправить', 'fu:apply:' + next.token]], [[ '← К статусам', `fu:case:${row.round}:${row.santaId}` ]], followupBack]));
+  }
+
+  function followupAction(db, ctx, out, chatId, cb) {
+    const [, action, arg, value] = cb.data.split(':');
+    const panel = supportPanelOf(cb.message);
+    const st = db.tgState[chatId];
+    if (action === 'list' || action === 'contacts') {
+      if (st?.flow?.startsWith('fu-')) delete db.tgState[chatId];
+      return followupList(db, out, chatId, panel, Number(arg) || 0, action === 'contacts');
+    }
+    if (action === 'case' || action === 'contact') {
+      const row = core.shipmentFollowupRows(db).find((r) => r.round === Number(arg) && r.santaId === value && r.progress === 'assigned');
+      if (!row) { out[0].text = 'Подарок уже в пути или пара изменилась.'; return followupList(db, out, chatId, panel); }
+      if (action === 'contact') return showFollowupContact(db, out, chatId, panel, row);
+      const token = followupToken();
+      db.tgState[chatId] = { flow: 'fu-case', key: row.key, token };
+      return showSupportPanel(out, chatId, panel,
+        `<b>Волна ${row.round}</b>\nОтправитель: ${esc(row.sender)}\nПолучатель: ${esc(row.recipient)}\n\n`
+        + (row.status ? `Текущий статус: ${core.FOLLOWUP_LABELS[row.status]}${row.date ? ' · ' + row.date : ''}` : 'Статус ещё не задан.'),
+        ib([[['Задерживается доставка', `fu:pick:${token}:delivery`]], [['Отправит завтра', `fu:pick:${token}:tomorrow`], ['Указать дату', `fu:pick:${token}:date`]],
+          [['Разбираемся', `fu:pick:${token}:investigating`]], [['Нет связи · заменим подарок', `fu:pick:${token}:replacement`]],
+          [['Связаться с отправителем', `fu:contact:${row.round}:${row.santaId}`]], followupBack]));
+    }
+    if (action === 'thanks') {
+      if (!core.seasonRecap(db, ctx.now()).closed) { out[0].text = 'Общий срок отправки ещё не истёк.'; return; }
+      if (db.seasonThanksAt) { out[0].text = 'Итоги уже отправлены.'; return; }
+      const token = followupToken();
+      db.tgState[chatId] = { flow: 'fu-thanks', token };
+      const targets = core.seasonThanksTargets(db);
+      return showSupportPanel(out, chatId, panel, `<b>Предпросмотр итогов</b>\nПолучателей: ${targets.length}. Участники с открытыми задержками получат персональные сообщения.\n\n${esc(core.SEASON_THANKS)}`,
+        ib([[['Отправить итоги', `fu:thanks-send:${token}`]], followupBack]));
+    }
+    if (!st || st.token !== arg || !st.flow?.startsWith('fu-')) { out[0].text = 'Откройте свежий список задержек.'; return; }
+    try {
+      if (action === 'pick' && st.flow === 'fu-case') {
+        if (value === 'date') {
+          db.tgState[chatId] = { ...st, flow: 'fu-date', panel };
+          return showSupportPanel(out, chatId, panel, 'Введите дату отправки в формате ДД.ММ.ГГГГ.', ib([followupBack]));
+        }
+        const tomorrow = new Date(ctx.now() + DAY + MSK).toISOString().slice(0, 10);
+        return showFollowupDraft(db, ctx, out, chatId, st, value === 'tomorrow' ? 'extension' : value,
+          value === 'tomorrow' ? tomorrow : null, panel);
+      }
+      if (action === 'apply' && st.flow === 'fu-preview') {
+        const saved = core.saveShipmentFollowup(db, ctx, st.key, st.status, st.date);
+        delete db.tgState[chatId];
+        out[0].text = saved ? 'Статус сохранён. Уведомления поставлены в очередь.' : 'Этот статус уже был отправлен.';
+        return followupList(db, out, chatId, panel);
+      }
+      if (action === 'thanks-send' && st.flow === 'fu-thanks') {
+        const count = core.queueSeasonThanks(db, ctx);
+        delete db.tgState[chatId];
+        out[0].text = count ? `Итоги поставлены в очередь для ${count} участников.` : 'Сейчас отправлять итоги некому или они уже отправлены.';
+        return followupList(db, out, chatId, panel);
+      }
+    } catch (e) {
+      if (!(e instanceof core.SantaError)) throw e;
+      out[0].text = e.message;
+    }
+  }
+
   function manageParticipant(db, out, chatId, uid) {
     const u = db.users.find((user) => user.id === uid);
     if (!u) return out.push({ chat_id: chatId, text: 'Участник больше недоступен.' });
@@ -439,6 +562,7 @@ function createBot({ core, secret, siteUrl, username }) {
     showSupportPanel(out, chatId, panel, '⚙️ <b>Админка Тайного Санты</b>', ib([
       [[ADM.status, 'adm:st'], [ADM.who, 'adm:search']],
       [[ADM.inbox, 'adm:inbox'], ['📋 Отчёт', 'report:0']],
+      [['🎁 Задержки отправки', 'fu:list:0']],
       [[ADM.send, 'adm:send'], ['🛡 Модерация', 'adm:moderation']],
       [['Участник: пары и уведомления', 'adm:manage'], ['🔔 Мои уведомления', 'adm:alerts']],
       [['🎁 Розыгрыш', siteUrl + '/admin.html#raffle'], ['🏆 Итоги', 'raffle:results']],
@@ -1387,11 +1511,16 @@ function createBot({ core, secret, siteUrl, username }) {
       + status + explanation });
   }
 
+  function telegramHandle(account) {
+    const handle = String(account?.tg || '').trim().replace(/^@/, '');
+    return /^[a-z0-9_]{4,32}$/i.test(handle) && !/^tg\d+$/i.test(handle) ? handle : null;
+  }
+
   function raffleContactButton(db, winner, admin) {
     const account = db.users.find((u) => u.id === winner.uid);
     if (!account) return null;
-    const handle = String(account.tg || '').trim().replace(/^@/, '');
-    if (/^[a-z0-9_]{4,32}$/i.test(handle) && !/^tg\d+$/i.test(handle)) {
+    const handle = telegramHandle(account);
+    if (handle) {
       return [`Написать @${handle} · №${winner.number}`, `https://t.me/${handle}`];
     }
     return admin ? [`Написать победителю №${winner.number}`, `adm:usermsg:${winner.uid}`] : null;
@@ -1650,7 +1779,10 @@ function createBot({ core, secret, siteUrl, username }) {
     // ----- кнопки под сообщениями -----
     if (cb) {
       const d = cb.data || '';
-      if (d === 'raffle:prize') {
+      if (d.startsWith('fu:')) {
+        if (from.id === chatId && isAdmin(db, chatId)) followupAction(db, ctx, out, chatId, cb);
+        else out[0].text = 'Раздел доступен только организаторам.';
+      } else if (d === 'raffle:prize') {
         const status = from.id === chatId ? core.requestRafflePrize(db, ctx, u0?.id) : 'unavailable';
         out[0].text = status === 'sent' ? 'Заявка отправлена. Организаторы свяжутся с тобой.'
           : status === 'already' ? 'Организаторы уже получили твою заявку.' : 'Эта кнопка доступна победителям.';
@@ -1958,6 +2090,21 @@ function createBot({ core, secret, siteUrl, username }) {
       else out.push({ chat_id: chatId, text: 'Отчёт доступен организаторам.' });
       return { out, actingUid };
     }
+    if (/^\/start(?:@\w+)?\s+followups$/.test(text)) {
+      if (isAdmin(db, chatId) && from.id === chatId) followupList(db, out, chatId, null);
+      return { out, actingUid };
+    }
+    if (st?.flow === 'fu-date' && !text.startsWith('/') && isAdmin(db, chatId) && from.id === chatId) {
+      const match = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(text);
+      try {
+        if (!match) throw new core.SantaError(400, 'Введите дату в формате ДД.ММ.ГГГГ, например 17.12.2026.');
+        showFollowupDraft(db, ctx, out, chatId, st, 'extension', `${match[3]}-${match[2]}-${match[1]}`, st.panel);
+      } catch (e) {
+        if (!(e instanceof core.SantaError)) throw e;
+        out.push({ chat_id: chatId, text: esc(e.message), reply_markup: ib([followupBack]) });
+      }
+      return { out, actingUid };
+    }
     if (text.startsWith('/start')) {
       const startParam = text.split(/\s+/)[1] || '';
       if (startParam === 'raffle_results') {
@@ -2244,7 +2391,8 @@ function createBot({ core, secret, siteUrl, username }) {
       if (!u) continue;
       if (['raffle-invite', 'raffle-subscribe', 'raffle-check', 'raffle-unlinked'].includes(n.action)) continue;
       const reportReminder = n.action === 'report-reminder';
-      if (u.tgChatId && (u.id !== exceptUid || reportReminder || n.action === 'raffle-awarded') && (!(n.broadcastId || reportReminder) || n.direct || noticeOn(userNotices(db, u.id), 'broadcasts'))) {
+      const personalFollowup = n.action === 'followup-sender' || n.action === 'followup-recipient';
+      if (u.tgChatId && (u.id !== exceptUid || reportReminder || personalFollowup || n.action === 'raffle-awarded') && (!(n.broadcastId || reportReminder) || n.direct || noticeOn(userNotices(db, u.id), 'broadcasts'))) {
         const gift = n.giftRound && n.action === 'gift' && db.pairs.find((pair) => pair.recipientId === u.id && core.pairRound(pair) === n.giftRound);
         const giftButton = gift && ib([[gift.status === 'received' ? giftStatusButton('r', { round: n.giftRound })
           : ['🎉 Подтвердить получение', 'received:' + n.giftRound]]]);
@@ -2260,7 +2408,9 @@ function createBot({ core, secret, siteUrl, username }) {
         out.push({
           chat_id: u.tgChatId,
           text: (n.action === 'msg' ? '' : '🔔 ') + esc(n.text),
-          reply_markup: replyButton || (n.action === 'account-restored' ? ib([[['Личный кабинет', siteUrl + '/cabinet.html']]])
+          reply_markup: replyButton || (n.action === 'followup-sender' ? ib([[['📦 Я отправил подарок', `sentw:${n.followupRound}`]]])
+            : n.action === 'season-thanks' ? ib([[['🎉 Я получил подарок', 'gotmenu']]])
+            : n.action === 'account-restored' ? ib([[['Личный кабинет', siteUrl + '/cabinet.html']]])
             : n.action === 'raffle-reminder' || reportReminder ? ib([[['Я отправил подарок', 'sent']]])
             : giftButton || (n.buttons && n.buttons.length ? notifButtons(n.buttons) : n.action === 'whom' ? WHOM_WAVE_BTN : n.action === 'gift' ? ib([[['🎉 Я получил подарок', 'gotmenu']]]) : n.action === 'wave2' ? W2_BTN : n.action === 'wavejoin' ? WAVEJOIN_BTN : undefined)),
         });
@@ -2365,9 +2515,9 @@ function createBot({ core, secret, siteUrl, username }) {
     return out;
   }
 
-  return { handleUpdate, pushNotifications, runReminders, runDailyReport, askNoForm, linkUrl, verifyStart };
+  return { handleUpdate, pushNotifications, runReminders, runDailyReport, runSeasonReview, askNoForm, linkUrl, verifyStart };
 }
 
 // подпись ссылки на картинку для Telegram (Telegram сам скачивает фото по ссылке)
 const imgSig = (secret, id) => crypto.createHmac('sha256', String(secret)).update('img:' + id).digest('hex').slice(0, 32);
-module.exports = { createBot, isReportUpdate, isReportReminderSend, isDossierChatUpdate, dailyReportSlot, MAIN_KB, imgSig };
+module.exports = { createBot, isReportUpdate, isReportReminderSend, isDossierChatUpdate, isFollowupSend, dailyReportSlot, MAIN_KB, imgSig };

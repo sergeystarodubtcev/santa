@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&family=Unbounded:wght@500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=20261209c">
+  <link rel="stylesheet" href="css/style.css?v=20261215a">
 </head>
 <body>
   <header class="topbar">
@@ -162,6 +162,16 @@
             </table></div>
           </section>
           <p class="chain-result" role="status" data-service-result hidden></p>
+        </section>
+        <section class="raffle-panel" id="followups" data-followups hidden aria-labelledby="followups-title">
+          <h1 class="page-title" id="followups-title">Задержки <span class="grad">отправки</span></h1>
+          <p class="muted" data-followups-count></p>
+          <p><a class="btn btn-primary" data-followups-bot hidden target="_blank" rel="noopener">Выбрать статус в Telegram</a></p>
+          <div class="card"><div class="table-wrap">
+            <table><thead><tr><th>Отправитель</th><th>Получатель</th><th>Волна</th><th>Статус организатора</th><th>Обещанная дата</th><th>Подарок</th></tr></thead>
+              <tbody data-followups-rows></tbody>
+            </table>
+          </div></div>
         </section>
         <div data-waves-view>
         <h1 class="page-title">Пульт <span class="grad">Деда Мороза</span></h1>
@@ -368,9 +378,9 @@
 
   <script src="js/config.js?v=20261116f"></script>
   <script src="js/cities.js?v=20261116f"></script>
-  <script src="js/core.js?v=20261210a"></script>
+  <script src="js/core.js?v=20261215a"></script>
   <script src="js/api.js?v=20261130a"></script>
   <script src="js/fx.js?v=20261210a"></script>
-  <script src="js/admin.js?v=20261209c"></script>
+  <script src="js/admin.js?v=20261215a"></script>
 </body>
 </html>

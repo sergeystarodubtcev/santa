@@ -834,3 +834,24 @@ td small { display: block; }
 .bc-button-groups { display: grid; gap: .75rem; }
 .bc-button-groups .field-label { display: block; margin-bottom: .3rem; }
 .admin-search-picker select { width: 100%; }
+.season-recap { padding-block: clamp(2rem, 5vw, 4rem); }
+.season-card {
+  display: grid;
+  justify-items: start;
+  gap: 1.25rem;
+  padding: clamp(1.4rem, 4vw, 3.5rem);
+  border-top: 4px solid #e92f43;
+}
+.season-card .section-title { margin: 0 0 .6rem; text-align: left; }
+.season-card p { margin: 0; max-width: 62ch; }
+.season-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: .75rem;
+  width: 100%;
+  margin: 0;
+}
+.season-counts div { padding: .8rem 1rem; border-radius: 1rem; background: rgba(233, 47, 67, .08); }
+.season-counts dd { margin: 0; color: #ce2d40; font-size: clamp(1.6rem, 3.5vw, 2.5rem); font-weight: 850; line-height: 1.15; }
+.season-counts dt { font-size: .88rem; }
+.season-note { font-size: .94rem; }

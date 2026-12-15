@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&family=Unbounded:wght@500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=20261122e">
+  <link rel="stylesheet" href="css/style.css?v=20261215a">
 </head>
 <body class="page-home">
   <div class="banners" data-banners></div>
@@ -122,6 +122,25 @@
         <div class="tm-label"><span class="tm-dot stop"></span><span><b data-tm-name></b><small data-tm-date></small></span></div>
         <div class="tm" data-tm-clock></div>
       </div>
+    </div>
+  </section>
+
+  <section class="wrap section season-recap" id="season-recap" data-season-recap hidden aria-labelledby="season-recap-title">
+    <div class="card season-card">
+      <div>
+        <h2 class="section-title" id="season-recap-title">Как прошёл наш <span class="grad">Тайный Санта</span></h2>
+        <p>Спасибо всем, кто выбирал подарки, делился любимым кофе и радовался сюрпризам. Часть подарков ещё в пути. Пусть у каждой посылки будет своё тёплое продолжение.</p>
+        <p class="season-note" data-season-closed hidden>Срок отправки закончился. Продолжаем отмечать подарки, которые приезжают к получателям.</p>
+      </div>
+      <dl class="season-counts" aria-label="Итоги обмена подарками">
+        <div><dd data-season-count="waves">—</dd><dt>волны обмена</dt></div>
+        <div><dd data-season-count="senders">—</dd><dt>отправителей</dt></div>
+        <div><dd data-season-count="gifts">—</dd><dt>подарков в обмене</dt></div>
+        <div><dd data-season-count="sent">—</dd><dt>отправлено</dt></div>
+        <div><dd data-season-count="received">—</dd><dt>уже получили</dt></div>
+      </dl>
+      <p class="season-note">Если ваш подарок уже в пути, отметьте отправку в личном кабинете. А когда сюрприз окажется у вас, отметьте получение.</p>
+      <a class="btn btn-ghost" href="cabinet.html">Открыть личный кабинет</a>
     </div>
   </section>
 
@@ -280,9 +299,9 @@
 
   <script src="js/config.js?v=20261116f"></script>
   <script src="js/cities.js?v=20261116f"></script>
-  <script src="js/core.js?v=20261210a"></script>
+  <script src="js/core.js?v=20261215a"></script>
   <script src="js/api.js?v=20261116f"></script>
   <script src="js/fx.js?v=20261210a"></script>
-  <script src="js/main.js?v=20261130b"></script>
+  <script src="js/main.js?v=20261215a"></script>
 </body>
 </html>

@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
-const { createBot, imgSig, isReportUpdate, isReportReminderSend, isDossierChatUpdate, dailyReportSlot } = require('./bot.js');
+const { createBot, imgSig, isReportUpdate, isReportReminderSend, isDossierChatUpdate, isFollowupSend, dailyReportSlot } = require('./bot.js');
 const { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption } = require('./raffle-post.js');
 
 const BUCKET = process.env.BUCKET;
@@ -488,7 +488,7 @@ module.exports.handler = async function handler(event, context) {
         const db = core.ensure(stored.post);
         const n0 = db.notifications.length;
         const drawn = core.tick(db, ctx);
-        const report = bot ? bot.runDailyReport(db, ctx) : [];
+        const report = bot ? bot.runDailyReport(db, ctx).concat(bot.runSeasonReview(db, ctx)) : [];
         if (!drawn && !report.length) return { ok: true, tick: 'nothing' };
         const out = bot ? report.concat(bot.pushNotifications(db, db.notifications.slice(n0), null)) : [];
         const queued = queueOut(db, out);
@@ -653,7 +653,7 @@ module.exports.handler = async function handler(event, context) {
 
     if (path === '/api/tg/relay' || path === '/api/tg/outbox') {
       if (!bot || !TG_RELAY_SECRET || header(event, 'x-relay-secret') !== TG_RELAY_SECRET) return reply(403, { error: 'forbidden' });
-      if (path === '/api/tg/relay' && (body.update?.callback_query?.data === 'raffle:prize' || isReportReminderSend(body.update))) {
+      if (path === '/api/tg/relay' && (body.update?.callback_query?.data === 'raffle:prize' || isReportReminderSend(body.update) || isFollowupSend(body.update))) {
         return reply(200, await relayQueuedBotAction(token, makeCtx(auth, null), bot, body.update));
       }
       const db = await loadDb(token);

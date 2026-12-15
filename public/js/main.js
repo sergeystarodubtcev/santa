@@ -72,6 +72,12 @@
       const html = names.map((n, i) => `<span class="tk"><i class="tk-ico" data-i="${i}">${TICKER_ICONS[(i + tickerStep) % TICKER_ICONS.length]}</i>${FX.esc(n)}</span>`).join('');
       $('[data-recent]').innerHTML = html + html;
       pub = p;
+      const recap = $('[data-season-recap]');
+      recap.hidden = !p.season?.visible;
+      $('[data-season-closed]', recap).hidden = !p.season?.closed;
+      if (!recap.hidden) for (const counter of $$('[data-season-count]', recap)) {
+        counter.textContent = p.season[counter.dataset.seasonCount];
+      }
       applySettings(p.settings, p);
     } catch (e) { /* offline */ }
   }
