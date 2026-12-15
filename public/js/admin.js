@@ -1401,6 +1401,41 @@
     } catch (err) { FX.toast(err.message, 'error'); }
     btn.disabled = false;
   });
+
+  const codexPanel = $('[data-codex-requests]');
+  const codexForm = $('[data-codex-form]', codexPanel);
+  const codexToggle = $('[data-codex-toggle]', codexPanel);
+  let codexEnabled = false;
+  const codexStatus = (message) => { $('[data-codex-status]', codexPanel).textContent = message; };
+  function renderCodexQueue(data) {
+    codexEnabled = data.enabled;
+    codexToggle.disabled = !data.available;
+    codexForm.querySelector('[type=submit]').disabled = !data.available;
+    codexToggle.textContent = data.enabled ? 'Отключить проверку' : 'Включить проверку';
+    codexStatus(!data.available ? 'Владелец Telegram-бота не подтверждён.'
+      : data.enabled ? 'Проверка включена. Пауза с 02:00 до 10:00 по Москве.' : 'Проверка выключена. Запросы остаются в очереди.');
+    const labels = { queued: 'В очереди', working: 'В работе', done: 'Готово', blocked: 'Нужна проверка' };
+    $('[data-codex-recent]', codexPanel).innerHTML = data.requests.map((r) => `<li><b>${esc(labels[r.status] || r.status)}</b> · ${esc(r.text)}${r.result ? '<p>' + esc(r.result) + '</p>' : ''}</li>`).join('');
+  }
+  codexPanel.addEventListener('toggle', async () => {
+    if (!codexPanel.open) return;
+    try { renderCodexQueue(await Api.get('/api/admin/codex-requests', A)); }
+    catch (e) { codexStatus(e.message); }
+  });
+  codexForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = event.submitter;
+    button.disabled = true;
+    try {
+      renderCodexQueue(await Api.post('/api/admin/codex-requests', { text: codexForm.request.value }, A));
+      codexForm.reset();
+    } catch (e) { codexStatus(e.message); button.disabled = false; }
+  });
+  codexToggle.addEventListener('click', async () => {
+    codexToggle.disabled = true;
+    try { renderCodexQueue(await Api.post('/api/admin/codex-requests', { enabled: !codexEnabled }, A)); }
+    catch (e) { codexStatus(e.message); codexToggle.disabled = false; }
+  });
   // ---------- волны: переключатель, панель волны, сводка ----------
   let curWave = (() => { try { return localStorage.getItem('adm_wave') || 'all'; } catch (e) { return 'all'; } })();
   const WST = { open: '📝 идёт запись', drawing: '🎲 ждёт подтверждения', drawn: '✅ пары у участников', closed: '⏹ остановлена' };

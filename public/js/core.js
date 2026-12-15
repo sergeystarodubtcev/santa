@@ -2368,6 +2368,7 @@
         copy.messages = (copy.messages || []).length; // переписка участников приватна — в бэкап не выгружаем
         delete copy.tgHelpReportPages;
         delete copy.tgHelpHistory;
+        delete copy.codexRequests;
         if (copy.userAcc) { delete copy.userAcc.session; delete copy.userAcc.code; delete copy.userAcc.password; }
         return ok(copy);
       }
@@ -2375,6 +2376,8 @@
         needAdmin();
         if (!body.db || !Array.isArray(body.db.users)) fail(400, 'Это не похоже на бэкап базы');
         const next = ensure(JSON.parse(JSON.stringify(body.db)));
+        delete next.codexRequests;
+        if (db.codexRequests) next.codexRequests = db.codexRequests;
         Object.keys(db).forEach((k) => delete db[k]);
         Object.assign(db, next);
         return ok(adminState(db), true);

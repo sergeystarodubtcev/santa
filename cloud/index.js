@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
-const { createBot, imgSig, isReportUpdate, isDossierChatUpdate, isFollowupSend, isFollowupReply, dailyReportSlot } = require('./bot.js');
+const { createBot, imgSig, isReportUpdate, isDossierChatUpdate, isFollowupSend, isFollowupReply, isCodexRequestUpdate, dailyReportSlot } = require('./bot.js');
 const { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption } = require('./raffle-post.js');
 
 const BUCKET = process.env.BUCKET;
@@ -27,6 +27,8 @@ const TG_HOOK_SECRET = TG_TOKEN ? crypto.createHash('sha256').update(TG_TOKEN).d
 // Он забирает апдейты у Telegram, передаёт их сюда (/api/tg/relay) и отправляет ответы; исходящие уведомления
 // копятся в очереди db.tgOutbox и забираются через /api/tg/outbox. Секрет общий: sha256(токен бота).
 const TG_RELAY_SECRET = process.env.TG_RELAY_SECRET || '';
+const CODEX_BRIDGE_SECRET = process.env.CODEX_BRIDGE_SECRET || '';
+const codexRequests = require('./codex-requests.js');
 // Страницы, за которыми следит бот: когда начнут отвечать 200 — один раз пишем админам.
 const WATCH = [
   {
@@ -321,12 +323,52 @@ async function relayQueuedBotAction(token, ctx, bot, update) {
     const n0 = db.notifications.length;
     const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
     const state = db.tgState[chatId];
+    const codexEnabled = db.codexRequests?.enabled;
     const result = bot.handleUpdate(db, ctx, update);
-    if (db.notifications.length === n0 && db.tgState[chatId] === state) return { out: result.out };
+    if (db.notifications.length === n0 && db.tgState[chatId] === state && db.codexRequests?.enabled === codexEnabled) return { out: result.out };
     queueOut(db, bot.pushNotifications(db, db.notifications.slice(n0), result.actingUid));
     if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) return { out: result.out };
   }
   throw new core.SantaError(503, 'База обновляется');
+}
+
+async function handleCodexRequest(token, ctx, bot, action, body) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const stored = await s3('GET', DB_KEY, token, null, null, { readVersion: true });
+    if (!stored?.etag) throw new core.SantaError(503, 'Очередь запросов недоступна');
+    const db = core.ensure(stored.post);
+    const chatId = codexRequests.owner(db);
+    let result;
+    let notice;
+    if (action === 'status') return { enabled: !!chatId && codexRequests.view(db).enabled };
+    if (action === 'claim') {
+      result = codexRequests.claim(db, ctx);
+      if (result.state !== 'claimed') return result;
+    } else if (action === 'finish') {
+      const finished = codexRequests.finish(db, ctx, body);
+      if (!finished) throw new core.SantaError(409, 'Запрос уже обрабатывается другим запуском или недоступен');
+      if (finished.state === 'already') return { ok: true, already: true };
+      const { id, status, result: text } = finished.request;
+      notice = { chat_id: finished.chatId, text: `💬 <b>ChatGPT · запрос №${id}</b>\n\n${status === 'done' ? 'Готово.' : 'Нужна проверка.'}\n${esc(text)}\n\nМожно прислать новый запрос через кнопку ChatGPT.`,
+        reply_markup: { inline_keyboard: [[{ text: 'ChatGPT', callback_data: 'codex:open' }]] } };
+      result = { ok: true };
+    } else if (action === 'website') {
+      if (!chatId) throw new core.SantaError(409, 'Нужен единственный подтверждённый владелец Telegram-бота');
+      if (typeof body.enabled === 'boolean') codexRequests.toggle(db, chatId, body.enabled);
+      else {
+        const request = codexRequests.add(db, ctx, chatId, body.text, 'website');
+        if (!request) throw new core.SantaError(400, 'Введите текст запроса или дождитесь обработки очереди');
+        notice = { chat_id: chatId, text: `💬 Запрос №${request.id} принят с сайта и сохранён в очереди ChatGPT.`,
+          reply_markup: { inline_keyboard: [[{ text: 'ChatGPT', callback_data: 'codex:open' }]] } };
+      }
+      result = codexRequests.view(db);
+    }
+    const queued = notice && queueOut(db, [notice]);
+    if (!await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) continue;
+    if (notice && !queued && bot) await tgSend([notice], token, ctx, bot);
+    return result;
+  }
+  throw new core.SantaError(503, 'Очередь обновляется. Попробуйте ещё раз');
 }
 
 const esc = (x) => String(x == null ? '' : x).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
@@ -530,6 +572,13 @@ module.exports.handler = async function handler(event, context) {
     const sec = await getSecrets(token);
     const auth = makeAuth(sec.secret, sec.adminPassword);
     const bot = botFor(sec);
+    const codexAction = /^\/api\/codex-requests\/(status|claim|finish)$/.exec(path);
+    if (codexAction) {
+      if (method !== 'POST' || !codexRequests.matches(CODEX_BRIDGE_SECRET, header(event, 'x-codex-bridge-secret'))) {
+        return reply(403, { error: 'forbidden' });
+      }
+      return reply(200, await handleCodexRequest(token, makeCtx(auth, null), bot, codexAction[1], body));
+    }
 
     // Картинка по подписанной ссылке — для Telegram (бот отправляет фото штрихкода/QR, загруженное на сайте)
     if (path === '/api/img' && method === 'GET') {
@@ -653,7 +702,7 @@ module.exports.handler = async function handler(event, context) {
         return reply(200, await relayQueuedBotAction(token, makeCtx(auth, null), bot, body.update));
       }
       const db = await loadDb(token);
-      if (path === '/api/tg/relay' && isFollowupReply(db, body.update)) {
+      if (path === '/api/tg/relay' && (isFollowupReply(db, body.update) || isCodexRequestUpdate(db, body.update))) {
         return reply(200, await relayQueuedBotAction(token, makeCtx(auth, null), bot, body.update));
       }
       if (path === '/api/tg/relay' && (isReportUpdate(body.update) || isDossierChatUpdate(body.update)
@@ -676,6 +725,13 @@ module.exports.handler = async function handler(event, context) {
 
     const t = auth.readToken(header(event, 'authorization').replace(/^Bearer\s+/i, ''));
     const ctx = makeCtx(auth, t);
+
+    if (path === '/api/admin/codex-requests') {
+      if (!ctx.isAdmin) throw new core.SantaError(401, 'Нужен вход в админку');
+      if (method === 'GET') return reply(200, codexRequests.view(await loadDb(token)));
+      if (method === 'POST') return reply(200, await handleCodexRequest(token, ctx, bot, 'website', body));
+      return reply(405, { error: 'Метод не поддерживается' });
+    }
 
     if (path === '/api/admin/tg-daily-report') {
       if (!ctx.isAdmin) throw new core.SantaError(401, 'Нужен вход в админку');
