@@ -65,11 +65,11 @@ test('бот организатора: готовое напоминание у�
   msg('/admin adminpw');
   call(db, 'POST', '/api/admin/shuffle', {}, admin);
   call(db, 'POST', '/api/admin/wave-confirm', { n: 1 }, admin);
-  press('adm:r:notsent:1');
+  press('adm:r:noack:1');
   const n0 = db.notifications.length;
   press('adm:go');
   const fresh = db.notifications.slice(n0).filter((x) => x.kind === 'admin');
-  assert.ok(fresh.length && fresh.every((x) => x.buttons && x.buttons[0].kind === 'sent'));
+  assert.ok(fresh.length && fresh.every((x) => x.buttons && x.buttons[0].kind === 'whom'));
 });
 
 test('дополнительные кнопки доставляются, переписки открываются по направлению, лимит явный', () => {

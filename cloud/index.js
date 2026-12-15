@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 let core;
 try { core = require('./core.js'); } catch (e) { core = require('../public/js/core.js'); } // при деплое core.js кладётся рядом
 
-const { createBot, imgSig, isReportUpdate, isReportReminderSend, isDossierChatUpdate, isFollowupSend, dailyReportSlot } = require('./bot.js');
+const { createBot, imgSig, isReportUpdate, isDossierChatUpdate, isFollowupSend, isFollowupReply, dailyReportSlot } = require('./bot.js');
 const { rafflePostInput, publishRafflePost, raffleResultsCaption, validateRaffleResultsCaption } = require('./raffle-post.js');
 
 const BUCKET = process.env.BUCKET;
@@ -319,8 +319,10 @@ async function relayQueuedBotAction(token, ctx, bot, update) {
     if (!stored?.etag) throw new core.SantaError(503, 'База розыгрыша недоступна');
     const db = core.ensure(stored.post);
     const n0 = db.notifications.length;
+    const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
+    const state = db.tgState[chatId];
     const result = bot.handleUpdate(db, ctx, update);
-    if (db.notifications.length === n0) return { out: result.out };
+    if (db.notifications.length === n0 && db.tgState[chatId] === state) return { out: result.out };
     queueOut(db, bot.pushNotifications(db, db.notifications.slice(n0), result.actingUid));
     if (await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) return { out: result.out };
   }
@@ -473,12 +475,13 @@ function routeOf(event) {
 }
 
 module.exports.handler = async function handler(event, context) {
-  // Таймеры: payload "poll" — забрать сообщения бота (раз в минуту), иначе — ежедневные напоминания
+  // Активные таймеры — обработка плановых задач и опрос Telegram.
   if (Array.isArray(event.messages) && !event.httpMethod) {
+    const payload = ((event.messages[0] || {}).details || {}).payload || '';
+    if (payload !== 'tick' && payload !== 'poll') return { ok: true, skipped: 'legacy reminders disabled' };
     const token = context && context.token && context.token.access_token;
     const sec = await getSecrets(token);
     const bot = botFor(sec);
-    const payload = ((event.messages[0] || {}).details || {}).payload || '';
     // раз в минуту: автожеребьёвка в назначенное время (черновик пар — до подтверждения организатором)
     if (payload === 'tick') {
       const ctx = makeCtx(makeAuth(sec.secret, sec.adminPassword), null);
@@ -488,8 +491,9 @@ module.exports.handler = async function handler(event, context) {
         const db = core.ensure(stored.post);
         const n0 = db.notifications.length;
         const drawn = core.tick(db, ctx);
-        const report = bot ? bot.runDailyReport(db, ctx).concat(bot.runSeasonReview(db, ctx)) : [];
-        if (!drawn && !report.length) return { ok: true, tick: 'nothing' };
+        const tracking = core.trackShipmentFollowups(db, ctx);
+        const report = bot ? bot.runDailyReport(db, ctx) : [];
+        if (!drawn && !tracking && !report.length) return { ok: true, tick: 'nothing' };
         const out = bot ? report.concat(bot.pushNotifications(db, db.notifications.slice(n0), null)) : [];
         const queued = queueOut(db, out);
         if (!await s3('PUT', DB_KEY, token, JSON.stringify(db), null, { headers: { 'If-Match': stored.etag } })) continue;
@@ -499,15 +503,7 @@ module.exports.handler = async function handler(event, context) {
       throw new Error('Could not commit the timer update');
     }
     if (!bot) return { ok: true, skipped: 'bot not configured' };
-    if (payload === 'poll') return pollTelegram(token, sec, bot);
-    const db = await loadDb(token);
-    const out = bot.runReminders(db, makeCtx(makeAuth(sec.secret, sec.adminPassword), null));
-    if (out.length) {
-      const queued = queueOut(db, out);
-      await s3('PUT', DB_KEY, token, JSON.stringify(db));
-      if (!queued) await tgSend(out);
-    }
-    return { ok: true, sent: out.length };
+    return pollTelegram(token, sec, bot);
   }
   const method = (event.httpMethod || 'GET').toUpperCase();
   if (method === 'OPTIONS') return { statusCode: 204, headers: CORS, body: '' };
@@ -653,10 +649,13 @@ module.exports.handler = async function handler(event, context) {
 
     if (path === '/api/tg/relay' || path === '/api/tg/outbox') {
       if (!bot || !TG_RELAY_SECRET || header(event, 'x-relay-secret') !== TG_RELAY_SECRET) return reply(403, { error: 'forbidden' });
-      if (path === '/api/tg/relay' && (body.update?.callback_query?.data === 'raffle:prize' || isReportReminderSend(body.update) || isFollowupSend(body.update))) {
+      if (path === '/api/tg/relay' && (body.update?.callback_query?.data === 'raffle:prize' || isFollowupSend(body.update))) {
         return reply(200, await relayQueuedBotAction(token, makeCtx(auth, null), bot, body.update));
       }
       const db = await loadDb(token);
+      if (path === '/api/tg/relay' && isFollowupReply(db, body.update)) {
+        return reply(200, await relayQueuedBotAction(token, makeCtx(auth, null), bot, body.update));
+      }
       if (path === '/api/tg/relay' && (isReportUpdate(body.update) || isDossierChatUpdate(body.update)
           || /^\/start(?:@\w+)?\s+raffle_results\s*$/.test(body.update?.message?.text?.trim() || ''))) {
         return reply(200, { out: bot.handleUpdate(db, makeCtx(auth, null), body.update).out });
@@ -802,15 +801,10 @@ module.exports.handler = async function handler(event, context) {
       }
     }
 
-    // Ручной запуск напоминаний из админки (для проверки)
+    // Старые версии админки могут ещё показывать кнопку.
     if (path === '/api/admin/run-reminders' && method === 'POST') {
       if (!ctx.isAdmin) throw new core.SantaError(401, 'Нужен вход в админку');
-      if (!bot) throw new core.SantaError(404, 'Бот пока не подключён');
-      const out = bot.runReminders(db, ctx);
-      const queued = queueOut(db, out);
-      await s3('PUT', DB_KEY, token, JSON.stringify(db));
-      if (!queued) await tgSend(out);
-      return reply(200, { sent: out.length });
+      throw new core.SantaError(410, 'Старые напоминания отключены. Используйте «Задержки отправки» в Telegram.');
     }
 
     // «Будете участвовать?» всем без анкеты — сейчас (а не через сутки после регистрации)

@@ -35,15 +35,15 @@ test('задержки: предпросмотр, персональные со�
     message: { chat: { id, type: 'private' }, message_id: 50 } } }).out;
   const callback = (out, pattern) => out.flatMap((m) => (m.reply_markup?.inline_keyboard || []).flat())
     .find((button) => pattern.test(button.text)).callback_data;
-  const first = bot.runSeasonReview(db, local);
-  assert.equal(first[0].chat_id, 900);
+  assert.equal(core.trackShipmentFollowups(db, local), true);
+  assert.equal(core.trackShipmentFollowups(db, local), false);
+  const first = message(900, "/start followups");
   const contacts = click(900, callback(first, /Связаться с отправителем/));
   const contact = click(900, callback(contacts, /волна 3/));
   const contactButtons = contact.at(-1).reply_markup.inline_keyboard.flat();
   assert.ok(contactButtons.some((button) => button.url === 'https://t.me/alice'));
   assert.ok(contactButtons.some((button) => /исключить вас/.test(button.copy_text?.text || '')));
   assert.equal(db.notifications.length, 0);
-  assert.equal(bot.runSeasonReview(db, local).length, 0);
   assert.match(click(901, 'fu:list:0')[0].text, /только организаторам/);
   const list = message(900, '/start followups');
   const open = callback(list, /волна 3/);
@@ -59,11 +59,22 @@ test('задержки: предпросмотр, персональные со�
   assert.equal(bot.pushNotifications(db, db.notifications, null).find((m) => m.chat_id === 901).reply_markup.inline_keyboard[0][0].callback_data, 'sentw:3');
   click(900, save);
   assert.equal(db.notifications.length, 2);
+  assert.match(click(902, 'fu-reply:3:bob')[0].text, /задержка закрыта/);
+  click(901, 'fu-reply:3:bob');
+  assert.match(message(901, 'Смогу отправить завтра').at(-1).text, /передан организатору/);
+  assert.equal(core.shipmentFollowupRows(db).filter(core.activeShipmentFollowup).length, 1);
+  const responseNotice = db.notifications.at(-1);
+  assert.match(responseNotice.text, /@alice ответил[\s\S]*Смогу отправить завтра/);
+  assert.equal(bot.pushNotifications(db, [responseNotice], null)[0].chat_id, 900);
+  assert.match(message(900, '/report').at(-1).text, /Архив задержек[\s\S]*@alice → @boris[\s\S]*волна 3[\s\S]*ответ получен/);
   click(901, 'sentw:3');
   click(901, 'sentconfirm:3');
   const persisted = core.ensure(JSON.parse(JSON.stringify(db)));
   const reviewed = core.shipmentFollowupRows(persisted).find((row) => row.round === 3);
   assert.equal(reviewed.progress, 'sent');
+  assert.ok(reviewed.replyAt);
+  assert.equal(persisted.notifications.filter((n) => n.action === 'followup-event').length, 2);
+  assert.match(persisted.notifications.at(-1).text, /отметил отправку подарка/);
   assert.equal(reviewed.date, '2026-12-17');
   assert.equal(persisted.pairs.find((p) => p.round === 1).status, 'assigned');
   assert.equal(core.seasonRecap(persisted, now).sent, 1);
@@ -188,7 +199,8 @@ test('отчёт организатора считает подарки и до�
   assert.equal(report.out.length, 1);
   assert.match(texts(report), /Всего участников: 3\nУчастий в жеребьёвках: 4\nДолжны отправить: 2\nОтправили: 2 · Получили: 1/);
   const lists = [...texts(report).matchAll(/<blockquote expandable>([\s\S]*?)<\/blockquote>/g)].map((match) => match[1]);
-  assert.deepEqual(lists, Array(2).fill('@santa_user0 · волна 1\n@santa_user0 · волна 2'));
+  assert.deepEqual(lists.slice(0, 2), Array(2).fill('@santa_user0 · волна 1\n@santa_user0 · волна 2'));
+  assert.match(lists[2], /@santa_user0 → @santa_user\d[\s\S]*Подарок: ждёт отправки/);
   assert.match(texts(press(db, 999, 'report:0')), /Должны отправить: 2/);
   assert.match(texts(msg(db, 300, '/report')), /^Отчёт доступен организаторам\.$/);
   assert.doesNotMatch(texts(press(db, 300, 'report:0')), /santa_user0/);
@@ -212,37 +224,17 @@ test('длинный отчёт листается в одном сообщен�
   assert.match(edited.text, /<blockquote expandable>/);
 });
 
-test('кнопка отчёта после подтверждения ставит одно напоминание на участника, а не на волну', () => {
-  const { db, ids } = drawnDb();
-  const first = db.pairs.find((pair) => pair.santaId === ids[0]);
-  const third = db.pairs.find((pair) => pair.santaId === ids[2]);
-  third.status = 'received';
-  db.waves.push({ ...db.waves[0], n: 2 }, { ...db.waves[0], n: 3 });
-  db.pairs.push({ ...first, round: 2 }, { ...first, round: 3 }, { ...third, round: 3, status: 'assigned', failed: true });
-  db.users.find((user) => user.id === ids[1]).tgChatId = null;
-  const message = { message_id: 560, text: '📋 Отчёт Тайного Санты' };
+test('старые кнопки рассылки из отчёта больше не отправляют напоминания', () => {
+  const { db } = drawnDb();
   const report = msg(db, 999, '/report').out[0];
-  assert.ok(report.reply_markup.inline_keyboard.flat().some((button) => button.callback_data === 'report:remind:0'));
+  assert.ok(report.reply_markup.inline_keyboard.flat().some((button) => button.callback_data === 'fu:list:0'));
+  assert.ok(!report.reply_markup.inline_keyboard.flat().some((button) => button.callback_data.startsWith('report:remind:')));
   const before = db.notifications.length;
-  const preview = press(db, 999, 'report:remind:0', {}, message);
-  assert.match(texts(preview), /Участников: 2\. В Telegram: 1\. Только в личном кабинете: 1/);
-  assert.equal(db.notifications.length, before);
-  const confirmation = { ...message, text: '📣 Напоминания Тайного Санты' };
-  press(db, 300, 'report:send:0', {}, confirmation);
-  assert.equal(db.notifications.length, before);
-  const sent = press(db, 999, 'report:send:0', {}, confirmation);
-  assert.match(texts(sent), /Напоминания поставлены в очередь/);
-  assert.equal(sent.out.find((item) => item.method === 'editMessageText').message_id, message.message_id);
-  const notifications = db.notifications.slice(before);
-  assert.equal(notifications.length, 2);
-  assert.match(notifications.find((notice) => notice.userId === ids[0]).text, /не отправлено 3 подарка/);
-  assert.match(notifications.find((notice) => notice.userId === ids[1]).text, /не отправлен 1 подарок/);
-  const telegram = bot.pushNotifications(db, notifications, ids[0]);
-  assert.equal(telegram.length, 1);
-  assert.equal(telegram[0].chat_id, 300);
-  assert.equal(telegram[0].reply_markup.inline_keyboard[0][0].callback_data, 'sent');
-  press(db, 999, 'report:send:0', {}, confirmation);
-  assert.equal(db.notifications.length, before + 2);
+  for (const action of ['report:remind:0', 'report:send:0']) {
+    const result = press(db, 999, action, {}, { message_id: 560, text: '📋 Отчёт Тайного Санты' });
+    assert.match(texts(result), /Старые напоминания отключены/);
+    assert.equal(db.notifications.length, before);
+  }
 });
 
 test('после жеребьёвки: уведомление с кнопкой «Узнать кому», отправка и «Вам подарок от Деда Мороза»', () => {
@@ -275,35 +267,6 @@ test('после жеребьёвки: уведомление с кнопкой 
   assert.equal(pair.status, 'received');
   const receivedMenu = msg(db, rec.tgChatId, '🎉 Я получил подарок').out[0];
   assert.deepEqual(receivedMenu.reply_markup.inline_keyboard.flat().map((button) => button.text), ['Первая волна — получено', '← Назад']);
-});
-
-test('напоминания: старт отправки, за 7/5/3/2 дня, последний день + админу, просрочка', () => {
-  const { db, ids } = drawnDb();
-  const at = (iso) => { clock = Date.parse(iso); return bot.runReminders(db, ctx); };
-  assert.equal(at('2026-11-25T12:00:00+03:00').length, 0, 'до старта тишина');
-  let out = at('2026-12-01T12:00:00+03:00');
-  assert.equal(out.filter((o) => /Пора отправлять подарки/.test(o.text)).length, 3);
-  assert.equal(at('2026-12-01T18:00:00+03:00').length, 0, 'одно и то же напоминание дважды не шлём');
-  // один отправил — ему больше не напоминаем
-  site(db, 'POST', '/api/sent', {}, { userId: ids[0] });
-  out = at('2026-12-03T12:00:00+03:00');
-  assert.equal(out.length, 2);
-  assert.match(out[0].text, /неделя/);
-  assert.match(at('2026-12-05T12:00:00+03:00')[0].text, /осталось <b>5 дней<\/b>/);
-  assert.equal(at('2026-12-06T12:00:00+03:00').length, 0, 'за 4 дня не напоминаем');
-  assert.match(at('2026-12-07T12:00:00+03:00')[0].text, /осталось <b>3 дня<\/b>/);
-  assert.match(at('2026-12-08T12:00:00+03:00')[0].text, /осталось <b>2 дня<\/b>/);
-  out = at('2026-12-10T12:00:00+03:00');
-  const user = out.filter((o) => o.chat_id !== 999);
-  const admin = out.filter((o) => o.chat_id === 999);
-  assert.equal(user.length, 2);
-  assert.match(user[0].text, /последний день[\s\S]*чёрный список/);
-  assert.equal(admin.length, 2);
-  assert.match(admin[0].text, /последний день[\s\S]*@santa_user/);
-  out = at('2026-12-11T12:00:00+03:00');
-  assert.equal(out.length, 2);
-  assert.ok(out.every((o) => o.chat_id === 999 && /Срок отправки прошёл/.test(o.text)));
-  clock = Date.parse('2026-11-20T12:00:00+03:00');
 });
 
 test('переключатель модерации: по умолчанию выключена, кнопка в боте у админа, при выключении ожидающие одобряются', () => {

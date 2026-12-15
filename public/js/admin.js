@@ -1382,12 +1382,6 @@
     }, 'Настройки сохранены');
   });
 
-  $('[data-run-reminders]').addEventListener('click', async () => {
-    try {
-      const r = await Api.post('/api/admin/run-reminders', {}, A);
-      FX.toast(r.sent ? `Отправлено напоминаний: ${r.sent}` : 'Сегодня напоминать некому — всё по плану', 'success');
-    } catch (e) { FX.toast(e.message, 'error'); }
-  });
   $('[data-noform-ask]').addEventListener('click', async (e) => {
     const btn = e.currentTarget; // запоминаем сразу: после await e.currentTarget уже null
     const noForm = state.users.filter((u) => !u.participation);
@@ -1445,17 +1439,20 @@
   }
   function renderShipmentFollowups() {
     const rows = state.shipmentFollowups || [];
-    const active = rows.filter((row) => row.progress === 'assigned');
+    const active = rows.filter(SantaCore.activeShipmentFollowup);
+    const archived = rows.filter((row) => !SantaCore.activeShipmentFollowup(row));
     $('[data-followups-count]').textContent = `Ждут отправки: ${active.length}. Из них разобрано: ${active.filter((row) => row.status).length}.`;
     const bot = $('[data-followups-bot]');
     bot.hidden = !/^[a-z0-9_]+$/i.test(state.bot || '');
     if (!bot.hidden) bot.href = `https://t.me/${state.bot}?start=followups`;
     const progress = { assigned: 'Ждёт отправки', sent: 'Отправлен', received: 'Получен', removed: 'Пара снята' };
-    $('[data-followups-rows]').innerHTML = rows.map((row) => `<tr>
+    const renderRows = (records) => records.map((row) => `<tr>
       <td>${esc(row.sender)}</td><td>${esc(row.recipient)}</td><td>${esc(row.round)}</td>
-      <td>${esc(SantaCore.FOLLOWUP_LABELS[row.status] || 'Нужен статус')}</td><td>${row.date ? esc(FX.fmtDate(row.date)) : '—'}</td>
+      <td>${esc(SantaCore.FOLLOWUP_LABELS[row.status] || (row.replyAt ? 'Ответил' : 'Нужен статус'))}${row.replyAt && row.status ? '<small>Ответил организатору</small>' : ''}</td><td>${row.date ? esc(FX.fmtDate(row.date)) : '—'}</td>
       <td><span class="status ${['sent', 'received'].includes(row.progress) ? 'sent' : 'assigned'}">${esc(progress[row.progress])}</span></td>
-    </tr>`).join('') || '<tr><td colspan="6">Задержек нет.</td></tr>';
+    </tr>`).join('') || '<tr><td colspan="6">Список пуст.</td></tr>';
+    $('[data-followups-rows]').innerHTML = renderRows(active);
+    $('[data-followups-archive]').innerHTML = renderRows(archived);
   }
   $('[data-wave-switch]').addEventListener('change', (event) => {
     if (!event.target.matches('[data-section-search]')) return;
@@ -1787,7 +1784,6 @@
   const players = () => state.users.filter((u) => u.participation && !u.banned && u.participation.moderation !== 'rejected');
   const inSel = (p) => !wave() || (p.round > 1 ? p.round : 1) === wave().n;
   const pendingPairs = () => state.pairs.filter((p) => p.status === 'assigned' && !p.failed && inSel(p));
-  const curEnd = () => { const w = wave() || (state.waves || []).find((x) => x.status !== 'closed' && Date.parse(x.end) > Date.now()) || (state.waves || [])[0]; return w ? w.end : state.settings.sendEnd; };
   const CL_SCEN = [
     { key: 'nobot', label: '🤖 Не подключили бота',
       who: () => players().filter((u) => !u.tgLinked),
@@ -1795,9 +1791,6 @@
     { key: 'noack', label: '🎲 Подтвердите участие после жеребьёвки',
       who: () => state.users.filter((u) => pendingPairs().some((p) => p.santaId === u.id && !p.ackAt)),
       text: () => `Жеребьёвка прошла! 🎅 Подтвердите, пожалуйста, в личном кабинете на santa.speccof.ru, что вы участвуете и собираете посылку: раздел «Кому я дарю» → кнопка «✅ Участвую, собираю посылку» (или то же самое в боте @${state.bot || 'coffeemaniacs_bot'}). Спасибо!` },
-    { key: 'notsent', label: '📦 Не отметили отправку',
-      who: () => state.users.filter((u) => pendingPairs().some((p) => p.santaId === u.id)),
-      text: () => `Отметьте, пожалуйста, в личном кабинете на santa.speccof.ru, что вы отправили подарок: «Кому я дарю» → «📦 Я отправил подарок» (можно добавить трек-номер). Отправка — до ${FX.fmtDate(curEnd())}. Если ещё не отправили — самое время! 🎁` },
     { key: 'notgot', label: '🎁 Не отметили получение',
       who: () => state.users.filter((u) => state.pairs.some((p) => p.recipientId === u.id && p.status === 'sent' && inSel(p))),
       text: () => 'Вам уже отправили подарки! 🎁 Когда получите посылку, отметьте это, пожалуйста, в личном кабинете на santa.speccof.ru: «Мой подарок» → «🎉 Я получил подарок». Санте будет приятно знать, что посылка дошла. Спасибо!' },

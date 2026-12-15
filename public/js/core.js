@@ -1300,6 +1300,7 @@
     const pair = body && Number(body.round) ? pairOfWave(db, userId, 'santaId', Number(body.round)) : outPair(db, userId);
     if (!pair) fail(404, 'У вас пока нет получателя');
     const firstShipment = pair.status === 'assigned';
+    const tracked = firstShipment && trackedShipment(db, pair);
     pair.status = pair.status === 'received' ? 'received' : 'sent';
     pair.track = str(body && body.track, 80);
     pair.sentAt = pair.sentAt || ctx.now();
@@ -1309,6 +1310,7 @@
     db.notifications[db.notifications.length - 1].giftRound = pairRound(pair);
     if (pair.tgPhoto) db.notifications[db.notifications.length - 1].tgPhoto = pair.tgPhoto;
     inviteToRaffle(db, ctx, pair, firstShipment);
+    if (tracked) notifyFollowupEvent(db, ctx, ensureShipmentFollowup(db, ctx, pair), 'отметил отправку подарка');
     return pair;
   }
 
@@ -1323,6 +1325,7 @@
     const tgPhotos = [].concat((body && body.tgPhotos) || [], body && body.tgPhoto ? [body.tgPhoto] : []).map((x) => str(x, 300)).filter(Boolean).slice(0, 10);
     if (!code && !photoIds.length && !tgPhotos.length) fail(400, 'Напишите код получения или прикрепите фото штрихкода / QR');
     const firstShipment = pair.status === 'assigned';
+    const tracked = firstShipment && trackedShipment(db, pair);
     if (firstShipment) { pair.status = 'sent'; pair.sentAt = pair.sentAt || ctx.now(); }
     if (code) pair.pickupCode = code;
     if (pair.pickupTgPhoto) { pair.pickupTgPhotos = [pair.pickupTgPhoto]; delete pair.pickupTgPhoto; }
@@ -1341,6 +1344,7 @@
     n.buttons = [{ kind: 'received' }];
     if (tgPhotos.length) { n.tgPhoto = tgPhotos[0]; n.tgPhotos = tgPhotos; n.tgCaption = '📬 Штрихкод / QR для получения'; }
     if (photoIds.length) { n.sitePhotos = photoIds; n.tgCaption = '📬 Штрихкод / QR для получения'; }
+    if (tracked) notifyFollowupEvent(db, ctx, ensureShipmentFollowup(db, ctx, pair), 'отметил отправку подарка');
     if (by === 'admin') notify(db, ctx, pair.santaId, `📬 Организатор передал вашему получателю код получения${r > 1 ? ` (${r}-я волна)` : ''}. Спасибо, Санта!`, 'info');
     // организаторам — что передано, с теми же фото (в бот)
     notifyAdmins(db, ctx, `📬 ${by === 'admin' ? 'Организатор прикрепил' : nick(db, pair.santaId) + ' передал'} для ${nick(db, pair.recipientId)}${by === 'admin' ? ` (Санта ${nick(db, pair.santaId)})` : ''}${r > 1 ? ` (${r}-я волна)` : ''}: `
@@ -1547,7 +1551,49 @@
   const pendingShipment = (db, p) => p.status === 'assigned' && !p.failed
     && published(db, pairRound(p)) && waveOf(db, pairRound(p))?.status !== 'closed';
   const followupFor = (db, pair) => db.shipmentFollowups?.[followupKey(pair)];
+  const trackedShipment = (db, pair) => pendingShipment(db, pair) && (followupFor(db, pair) || db.shipmentFollowupTrackingAt);
+  const activeShipmentFollowup = (row) => row.progress === 'assigned' && !row.replyAt;
   const seasonPairs = (db) => db.pairs.filter((p) => !p.failed && published(db, pairRound(p)));
+  const followupLabel = (u) => u?.tg && !/^tg\d+$/i.test(u.tg) ? '@' + u.tg : u?.name || 'Участник удалён';
+
+  function ensureShipmentFollowup(db, ctx, pair) {
+    const key = followupKey(pair);
+    return (db.shipmentFollowups ||= {})[key] ||= {
+      round: pairRound(pair), santaId: pair.santaId, recipientId: pair.recipientId, trackedAt: ctx.now(),
+      sender: followupLabel(db.users.find((u) => u.id === pair.santaId)),
+      recipient: followupLabel(db.users.find((u) => u.id === pair.recipientId)),
+    };
+  }
+
+  function trackShipmentFollowups(db, ctx) {
+    if (db.shipmentFollowupTrackingAt || !seasonRecap(db, ctx.now()).visible) return false;
+    db.shipmentFollowupTrackingAt = ctx.now();
+    for (const pair of db.pairs) if (pendingShipment(db, pair)) ensureShipmentFollowup(db, ctx, pair);
+    return true;
+  }
+
+  function notifyFollowupEvent(db, ctx, record, heading, reply) {
+    notify(db, ctx, ADMINS, `Волна ${record.round}. ${record.sender} ${heading}. Получатель — ${record.recipient}.`
+      + (reply ? '\n\n' + reply : ''), 'admin-log', 'followup-event');
+    db.notifications.at(-1).followup = { round: record.round, santaId: record.santaId };
+  }
+
+  function replyToShipmentFollowup(db, ctx, santaId, round, recipientId, text, photo) {
+    const pair = pairOfWave(db, santaId, 'santaId', Number(round));
+    if (!pair || pair.recipientId !== recipientId || !pendingShipment(db, pair) || !followupFor(db, pair)?.status) {
+      fail(409, 'Задержка уже закрыта. Если нужна помощь, напишите в поддержку.');
+    }
+    const reply = str(text, 2000);
+    const attachment = str(photo, 512);
+    if (!reply && !attachment) fail(400, 'Напишите ответ или приложите фото.');
+    const record = ensureShipmentFollowup(db, ctx, pair);
+    if (record.replyAt) return false;
+    record.replyAt = ctx.now();
+    record.reply = reply;
+    notifyFollowupEvent(db, ctx, record, 'ответил по задержке', reply);
+    if (attachment) db.notifications.at(-1).tgPhoto = attachment;
+    return true;
+  }
 
   function seasonRecap(db, now) {
     const waves = db.waves.filter((w) => w.confirmedAt);
@@ -1568,16 +1614,15 @@
       const { santaId, recipientId } = pair;
       const sender = users.get(santaId);
       const recipient = users.get(recipientId);
-      const label = (u) => u?.tg && !/^tg\d+$/i.test(u.tg) ? '@' + u.tg : u?.name || 'Участник удалён';
       const record = followupFor(db, pair);
       rows.set(followupKey(pair), { ...record, key: followupKey(pair), round: pairRound(pair), santaId, recipientId,
-        sender: label(sender), recipient: label(recipient), senderLinked: !!sender?.tgChatId, recipientLinked: !!recipient?.tgChatId,
+        sender: followupLabel(sender), recipient: followupLabel(recipient), senderLinked: !!sender?.tgChatId, recipientLinked: !!recipient?.tgChatId,
         progress: pair.failed ? 'removed' : pair.status, sentAt: pair.sentAt || null });
     }
     for (const [key, record] of Object.entries(db.shipmentFollowups || {})) {
       if (!rows.has(key)) rows.set(key, { ...record, key, progress: 'removed' });
     }
-    return [...rows.values()].sort((a, b) => Number(a.progress !== 'assigned') - Number(b.progress !== 'assigned')
+    return [...rows.values()].sort((a, b) => Number(activeShipmentFollowup(b)) - Number(activeShipmentFollowup(a))
       || a.round - b.round || a.sender.localeCompare(b.sender, 'ru'));
   }
 
@@ -1612,14 +1657,12 @@
     const due = status === 'extension' ? date : null;
     if (old?.status === status && old.date === due) return false;
     const row = shipmentFollowupRows(db).find((r) => r.key === key);
-    (db.shipmentFollowups ||= {})[key] = {
-      round: row.round, santaId: row.santaId, recipientId: row.recipientId, sender: row.sender, recipient: row.recipient,
-      status, date: due, updatedAt: ctx.now(),
-    };
+    Object.assign(ensureShipmentFollowup(db, ctx, pair), { status, date: due, updatedAt: ctx.now() });
     for (const [text, id, action] of [[content.sender, pair.santaId, 'followup-sender'], [content.recipient, pair.recipientId, 'followup-recipient']]) {
       if (!text) continue;
       notify(db, ctx, id, text, 'info', action);
       db.notifications.at(-1).followupRound = row.round;
+      if (action === 'followup-sender') db.notifications.at(-1).followupRecipientId = pair.recipientId;
     }
     return true;
   }
@@ -1638,35 +1681,6 @@
     for (const user of targets) notify(db, ctx, user.id, SEASON_THANKS, 'info', 'season-thanks');
     db.seasonThanksAt = ctx.now();
     return targets.length;
-  }
-
-  function reportReminderTargets(db, pending = giftProgress(db).pending) {
-    const closedRounds = new Set(db.waves.filter((wave) => wave.status === 'closed').map((wave) => wave.n));
-    const roundsByUser = new Map();
-    for (const { uid, round, failed } of pending) {
-      if (failed || closedRounds.has(round)) continue;
-      if (!roundsByUser.has(uid)) roundsByUser.set(uid, new Set());
-      roundsByUser.get(uid).add(round);
-    }
-    return db.users.filter((user) => !user.banned && roundsByUser.has(user.id))
-      .map((user) => ({ user, count: roundsByUser.get(user.id).size }));
-  }
-
-  const reportReminderSent = (db, chatId, messageId) =>
-    Number.isSafeInteger(messageId) && (db.tgReportReminders?.[chatId] || 0) >= messageId;
-
-  function queueReportReminders(db, ctx, chatId, messageId) {
-    if (!Number.isSafeInteger(messageId) || messageId <= 0 || reportReminderSent(db, chatId, messageId)) return null;
-    const targets = reportReminderTargets(db);
-    for (const { user, count } of targets) {
-      const gift = count + ' ' + plural(count, 'подарок', 'подарка', 'подарков');
-      const text = count === 1
-        ? `Привет, ${firstName(user.name)}! У тебя ещё не отправлен ${gift}. Пожалуйста, отправь его вовремя. Твой подарок ждут 🙂`
-        : `Привет, ${firstName(user.name)}! У тебя ещё не отправлено ${gift}. Пожалуйста, отправь их вовремя. Твои подарки ждут 🙂`;
-      notify(db, ctx, user.id, text, 'info', 'report-reminder');
-    }
-    if (targets.length) (db.tgReportReminders ||= {})[chatId] = messageId;
-    return targets;
   }
 
   function adminStateRaw(db) {
@@ -2370,7 +2384,8 @@
     }
   }
 
-  return { handle, giftProgress, shipmentProgress, reportReminderTargets, reportReminderSent, queueReportReminders, seasonRecap, shipmentFollowupRows,
+  return { handle, giftProgress, shipmentProgress, seasonRecap, shipmentFollowupRows,
+    activeShipmentFollowup, trackShipmentFollowups, replyToShipmentFollowup,
     followupFor, shipmentFollowupText, saveShipmentFollowup, FOLLOWUP_LABELS, SEASON_THANKS, seasonThanksTargets, queueSeasonThanks,
     raffleReconcileCandidates, raffleAudit, reconcileRaffleUser, rafflePublicResults, requestRafflePrize, serviceBackupSnapshot, BUTTON_KINDS, BROADCAST_BUTTON_LIMIT, parsePhoto, photoAccess, tgPhotosNeeded, storeTgPhoto, tgPhotoFailed, tick, checkWave, fillText, userAccView, modStatus, roundOf, pairRound, datesFor, waveOf, openWave, emptyDb, ensure, SantaError, PREFS, DEFAULT_SETTINGS, plural, normPhone, normTg, DAY, FINAL_WAVE };
 });
