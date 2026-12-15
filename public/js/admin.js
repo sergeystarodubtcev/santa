@@ -834,7 +834,10 @@
     raffle.hidden = !raffleView;
     const serviceView = curWave === 'service';
     service.hidden = !serviceView;
-    $('[data-waves-view]').hidden = raffleView || serviceView;
+    const followupView = curWave === 'followups';
+    $('[data-followups]').hidden = !followupView;
+    $('[data-waves-view]').hidden = raffleView || serviceView || followupView;
+    if (followupView) return renderShipmentFollowups();
     if (raffleView || serviceView) return;
     const noForm = state.users.filter((u) => !u.participation);
     const noFormBot = noForm.filter((u) => u.tgLinked).length;
@@ -1429,16 +1432,30 @@
     return (state.wave2 || []).filter((x) => x.round === n && x.status === 'confirmed').map((x) => x.userId);
   }
   function renderWaveSwitch() {
-    if (!['all', 'raffle', 'service'].includes(curWave) && !wave()) curWave = 'all';
+    if (!['all', 'raffle', 'service', 'followups'].includes(curWave) && !wave()) curWave = 'all';
     const sw = $('[data-wave-switch]');
     sw.hidden = false;
     if (!$('[data-section-search]', sw)) sw.innerHTML = '<input type="hidden" data-section-search data-select-no-empty data-select-prompt="Раздел админки">';
     const field = $('[data-section-search]', sw);
     const waves = state.waves || [];
     const options = [['Все волны', 'all'], ...waves.map((w) => [`Волна ${w.n}`, w.n]),
-      ['Розыгрыш', 'raffle'], ['Сервисное меню', 'service', 'архив анкеты резервная копия']];
+      ['Розыгрыш', 'raffle'], ['Задержки отправки', 'followups', 'посылка должники подарок'], ['Сервисное меню', 'service', 'архив анкеты резервная копия']];
     fillSearch(field, options, 'Найти раздел админки');
     if (document.activeElement !== searchPickers.get(field).input) setSearchValue(field, curWave);
+  }
+  function renderShipmentFollowups() {
+    const rows = state.shipmentFollowups || [];
+    const active = rows.filter((row) => row.progress === 'assigned');
+    $('[data-followups-count]').textContent = `Ждут отправки: ${active.length}. Из них разобрано: ${active.filter((row) => row.status).length}.`;
+    const bot = $('[data-followups-bot]');
+    bot.hidden = !/^[a-z0-9_]+$/i.test(state.bot || '');
+    if (!bot.hidden) bot.href = `https://t.me/${state.bot}?start=followups`;
+    const progress = { assigned: 'Ждёт отправки', sent: 'Отправлен', received: 'Получен', removed: 'Пара снята' };
+    $('[data-followups-rows]').innerHTML = rows.map((row) => `<tr>
+      <td>${esc(row.sender)}</td><td>${esc(row.recipient)}</td><td>${esc(row.round)}</td>
+      <td>${esc(SantaCore.FOLLOWUP_LABELS[row.status] || 'Нужен статус')}</td><td>${row.date ? esc(FX.fmtDate(row.date)) : '—'}</td>
+      <td><span class="status ${['sent', 'received'].includes(row.progress) ? 'sent' : 'assigned'}">${esc(progress[row.progress])}</span></td>
+    </tr>`).join('') || '<tr><td colspan="6">Задержек нет.</td></tr>';
   }
   $('[data-wave-switch]').addEventListener('change', (event) => {
     if (!event.target.matches('[data-section-search]')) return;
@@ -1905,6 +1922,7 @@
     state = await Api.get('/api/admin/state', A);
     if (location.hash === '#service') curWave = 'service';
     if (location.hash === '#raffle') curWave = 'raffle';
+    if (location.hash === '#followups') curWave = 'followups';
     if (location.hash === '#chains') {
       if (curWave === 'raffle') curWave = 'all';
       $('#chains').open = true;

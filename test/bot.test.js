@@ -22,6 +22,48 @@ const press = (db, chatId, data, from = {}, message = {}) => bot.handleUpdate(db
 const texts = (r) => r.out.filter((o) => o.text).map((o) => o.text).join('\n---\n');
 const site = (db, method, path, body, as) => core.handle(db, Object.assign({}, ctx, as), method, path, body).data;
 
+test('задержки: предпросмотр, персональные сообщения и обновление нужной волны после отправки', () => {
+  const db = core.emptyDb();
+  const now = Date.parse('2026-12-16T00:01:00+03:00');
+  const local = { ...ctx, now: () => now };
+  db.tgAdmins = [900];
+  db.users = [{ id: 'alice', name: 'Алиса', tg: 'alice', tgChatId: 901 }, { id: 'bob', name: 'Борис', tg: 'boris', tgChatId: 902 }];
+  db.waves = [1, 3].map((n) => ({ n, status: 'drawn', confirmedAt: now - 7 * core.DAY, end: '2026-12-15T23:59:00+03:00' }));
+  db.pairs = [1, 3].map((round) => ({ round, santaId: 'alice', recipientId: 'bob', status: 'assigned' }));
+  const message = (id, text) => bot.handleUpdate(db, local, { message: { chat: { id, type: 'private' }, from: { id }, text } }).out;
+  const click = (id, data) => bot.handleUpdate(db, local, { callback_query: { id: '1', from: { id }, data,
+    message: { chat: { id, type: 'private' }, message_id: 50 } } }).out;
+  const callback = (out, pattern) => out.flatMap((m) => (m.reply_markup?.inline_keyboard || []).flat())
+    .find((button) => pattern.test(button.text)).callback_data;
+  assert.equal(bot.runSeasonReview(db, local)[0].chat_id, 900);
+  assert.equal(bot.runSeasonReview(db, local).length, 0);
+  assert.match(click(901, 'fu:list:0')[0].text, /только организаторам/);
+  const list = message(900, '/start followups');
+  const open = callback(list, /волна 3/);
+  const prompt = click(900, callback(click(900, open), /Указать дату/));
+  assert.match(prompt.at(-1).text, /ДД.ММ.ГГГГ/);
+  assert.match(message(900, '31.02.2027').at(-1).text, /не раньше|дату/);
+  const preview = message(900, '17.12.2026');
+  assert.match(preview.at(-1).text, /Отправителю.*@alice[\s\S]*Получателю.*@boris[\s\S]*17 декабря/);
+  assert.equal(db.notifications.length, 0);
+  const save = callback(preview, /Сохранить и отправить/);
+  assert.match(click(900, save)[0].text, /Статус сохранён/);
+  assert.equal(db.notifications.length, 2);
+  assert.equal(bot.pushNotifications(db, db.notifications, null).find((m) => m.chat_id === 901).reply_markup.inline_keyboard[0][0].callback_data, 'sentw:3');
+  click(900, save);
+  assert.equal(db.notifications.length, 2);
+  click(901, 'sentw:3');
+  click(901, 'sentconfirm:3');
+  const persisted = core.ensure(JSON.parse(JSON.stringify(db)));
+  const reviewed = core.shipmentFollowupRows(persisted).find((row) => row.round === 3);
+  assert.equal(reviewed.progress, 'sent');
+  assert.equal(reviewed.date, '2026-12-17');
+  assert.equal(persisted.pairs.find((p) => p.round === 1).status, 'assigned');
+  assert.equal(core.seasonRecap(persisted, now).sent, 1);
+  assert.equal(core.seasonThanksTargets(persisted).length, 0);
+  assert.throws(() => core.saveShipmentFollowup(persisted, local, reviewed.key, 'delivery'), /уже в пути/);
+});
+
 test('регистрация и анкета прямо в боте', () => {
   const db = core.emptyDb();
   let r = msg(db, 100, '/start', { username: 'New_Guy' });
