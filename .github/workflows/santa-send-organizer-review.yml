@@ -1,0 +1,53 @@
+name: Send the requested Santa review to the organizer
+on:
+  push:
+    branches: [codex/santa-admin-verify]
+    paths: [.github/workflows/santa-send-organizer-review.yml]
+permissions:
+  contents: read
+concurrency: santa-organizer-review-one-time
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send one message to the verified organizer chat
+        env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        run: |
+          node <<'JS'
+          const site = 'https://santa.speccof.ru';
+          async function request(url, options, label) {
+            const r = await fetch(url, { ...options, signal: AbortSignal.timeout(18000) });
+            if (!r.ok) throw Error(label + ' returned ' + r.status);
+            return r.json();
+          }
+          const post = (body, extra={}) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', ...extra }, body: JSON.stringify(body) });
+          const tg = async (method, body) => {
+            const data = await request('https://api.telegram.org/bot' + process.env.TG_BOT_TOKEN + '/' + method, post(body), method);
+            if (!data.ok) throw Error(method + ' was rejected by Telegram');
+            return data.result;
+          };
+          const safe = (s) => String(s).replace(/[&<>]/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
+          (async () => {
+            if (process.env.GITHUB_RUN_ATTEMPT !== '1') throw Error('This one-time message cannot be replayed.');
+            const {token} = await request(site + '/api/admin/login', post({password:process.env.ADMIN_PASSWORD}), 'Admin login');
+            const db = await request(site + '/api/admin/export', { headers: { Authorization: 'Bearer ' + token } }, 'Read admin data');
+            if (!Array.isArray(db.tgAdmins) || db.tgAdmins.length !== 1 || !Number.isSafeInteger(db.tgAdmins[0]) || db.tgAdmins[0] < 1) throw Error('Expected one verified organizer chat');
+            const chatId = db.tgAdmins[0];
+            const [me, chat] = await Promise.all([tg('getMe', {}), tg('getChat', {chat_id:chatId})]);
+            if (me.username !== 'coffeemaniacs_bot' || chat.type !== 'private' || chat.id !== chatId) throw Error('Unexpected identity or chat');
+            const live = new Set(db.waves.filter(w=>w.confirmedAt&&w.status!=='closed').map(w=>w.n));
+            const users = new Map(db.users.map(u=>[u.id,u]));
+            const rows = db.pairs.filter(p=>p.status==='assigned'&&!p.failed&&live.has(p.round||1));
+            const lines = rows.map(p=>{ const u=users.get(p.santaId); return (u?.tg&&!/^tg\d+$/i.test(u.tg)?'@'+u.tg:u?.name||'Участник без ника')+' · волна '+(p.round||1); });
+            const text = '<b>🎁 Задержки отправки</b>\nДавайте разберёмся с подарками, отправку которых ещё не отметили.\n\nЖдут отправки: '+rows.length+'.'
+              + (lines.length?'\n'+lines.slice(0,45).map(safe).join('\n'):'')
+              + '\n\nВыберите отправителя. Можно скопировать готовую фразу или проверить персональные сообщения перед отправкой.';
+            const delivered = await tg('sendMessage', { chat_id: chatId, text, parse_mode:'HTML',
+              reply_markup:{inline_keyboard:[[{text:'Разобрать отправки',callback_data:'fu:list:0'}],[{text:'Связаться с отправителем',callback_data:'fu:contacts:0'}],[{text:'Таблица задержек',url:site+'/admin.html#followups'}]]} });
+            if (delivered.chat.id!==chatId||!Number.isSafeInteger(delivered.message_id)) throw Error('Telegram did not confirm the message');
+            console.log('SANTA_ORGANIZER_REVIEW_SENT rows='+rows.length+' message='+delivered.message_id);
+          })().catch(e=>{console.error(String(e.message).replace(/https:\/\/api\.telegram\.org\/[^ ]+/g,'Telegram'));process.exitCode=1;});
+          JS
