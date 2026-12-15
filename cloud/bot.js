@@ -323,10 +323,6 @@ function createBot({ core, secret, siteUrl, username }) {
   function admReportReminder(db, ctx, out, chatId, message, action, page) {
     const id = message.message_id;
     if (!Number.isSafeInteger(id) || id <= 0) return;
-    if (core.seasonRecap(db, ctx.now()).closed) {
-      out[0].text = 'Срок отправки прошёл. Используйте раздел «Задержки отправки».';
-      return;
-    }
     if (core.reportReminderSent(db, chatId, id)) {
       out[0].text = 'Напоминания из этого отчёта уже поставлены в очередь.';
       return;
@@ -421,26 +417,50 @@ function createBot({ core, secret, siteUrl, username }) {
     db.seasonReviewAt = ctx.now();
     return db.tgAdmins.map((chat_id) => ({ chat_id,
       text: '🎄 Срок отправки прошёл. Давайте разберёмся с каждым подарком, который ещё не отправили.',
-      reply_markup: ib([[['Разобрать отправки', 'fu:list:0']]]) }));
+      reply_markup: ib([[['Разобрать отправки', 'fu:list:0']], [['Связаться с отправителем', 'fu:contacts:0']]]) }));
   }
 
   const followupBack = [['← К списку', 'fu:list:0']];
   const followupToken = () => crypto.randomBytes(6).toString('hex');
-  const followupList = (db, out, chatId, panel, page = 0) => {
+  const FOLLOWUP_PHRASES = [
+    ['Уточнить статус', 'Здравствуйте! Подскажите, пожалуйста, что сейчас с посылкой Тайного Санты? Если она уже в пути, отметьте отправку в боте.'],
+    ['Согласовать завтра', 'Здравствуйте! Спасибо, что предупредили. Можно отправить подарок завтра. Когда посылка будет в пути, пожалуйста, отметьте отправку в боте.'],
+    ['Уточнить дату', 'Здравствуйте! Подскажите, пожалуйста, когда сможете отправить подарок? Если что-то мешает, напишите нам, постараемся помочь.'],
+    ['Предупредить об исключении', 'Здравствуйте! Подскажите, пожалуйста, что с посылкой. Если вы не отправите подарок или не выйдете на связь, мы будем вынуждены исключить вас из Тайного Санты.'],
+  ];
+  const followupList = (db, out, chatId, panel, page = 0, contacts = false) => {
     const pending = core.shipmentFollowupRows(db).filter((row) => row.progress === 'assigned');
     const end = Math.max(0, Math.ceil(pending.length / 8) - 1);
     const index = Math.min(end, Math.max(0, page));
     const rows = pending.slice(index * 8, index * 8 + 8).map((r) =>
-      [[`${r.sender} · волна ${r.round}${r.status ? ' ✓' : ''}`, `fu:case:${r.round}:${r.santaId}`]]);
+      [[`${r.sender} · волна ${r.round}${r.status ? ' ✓' : ''}`, `fu:${contacts ? 'contact' : 'case'}:${r.round}:${r.santaId}`]]);
     const nav = [];
-    if (index > 0) nav.push(['← Назад', `fu:list:${index - 1}`]);
-    if (index < end) nav.push(['Далее →', `fu:list:${index + 1}`]);
+    const section = contacts ? 'contacts' : 'list';
+    if (index > 0) nav.push(['← Назад', `fu:${section}:${index - 1}`]);
+    if (index < end) nav.push(['Далее →', `fu:${section}:${index + 1}`]);
     if (nav.length) rows.push(nav);
-    rows.push([['Таблица отправок', siteUrl + '/admin.html#followups'], ['← Админка', 'adm:home']]);
-    if (!db.seasonThanksAt) rows.push([['Итоги участникам', 'fu:thanks']]);
+    if (contacts) rows.push(followupBack);
+    else {
+      if (pending.length) rows.push([['Связаться с отправителем', 'fu:contacts:0']]);
+      rows.push([['Таблица отправок', siteUrl + '/admin.html#followups'], ['← Админка', 'adm:home']]);
+      if (!db.seasonThanksAt) rows.push([['Итоги участникам', 'fu:thanks']]);
+    }
     showSupportPanel(out, chatId, panel, `🎁 <b>Задержки отправки</b>\nПодарков ждут: ${pending.length}. Разобрано: ${pending.filter((r) => r.status).length}.\n\n`
-      + (pending.length ? 'Выберите отправителя и статус. Тексты можно проверить перед отправкой.' : 'Список пуст.'), ib(rows));
+      + (pending.length ? (contacts ? 'Выберите, кому хотите написать.' : 'Выберите отправителя и статус. Тексты можно проверить перед отправкой.') : 'Список пуст.'), ib(rows));
   };
+
+  function showFollowupContact(db, out, chatId, panel, row) {
+    const account = db.users.find((u) => u.id === row.santaId);
+    const handle = telegramHandle(account);
+    const buttons = ib([
+      ...(handle ? [[['Открыть личный чат', `https://t.me/${handle}`]]] : []),
+      ...(account ? [[['Написать через бота', `adm:usermsg:${row.santaId}`]]] : []),
+      [['← К статусам', `fu:case:${row.round}:${row.santaId}`], ['← К отправителям', 'fu:contacts:0']],
+    ]);
+    buttons.inline_keyboard.unshift(...FOLLOWUP_PHRASES.map(([label, phrase]) => [{ text: '📋 ' + label, copy_text: { text: phrase } }]));
+    const phrases = FOLLOWUP_PHRASES.map(([label, phrase]) => `<b>${label}</b>\n${esc(phrase)}`).join('\n\n');
+    showSupportPanel(out, chatId, panel, `<b>Связаться с отправителем ${esc(row.sender)}</b> · волна ${row.round}\n\n${phrases}`, buttons);
+  }
 
   function showFollowupDraft(db, ctx, out, chatId, st, status, date, panel) {
     const row = core.shipmentFollowupRows(db).find((r) => r.key === st.key && r.progress === 'assigned');
@@ -459,20 +479,22 @@ function createBot({ core, secret, siteUrl, username }) {
     const [, action, arg, value] = cb.data.split(':');
     const panel = supportPanelOf(cb.message);
     const st = db.tgState[chatId];
-    if (action === 'list') {
+    if (action === 'list' || action === 'contacts') {
       if (st?.flow?.startsWith('fu-')) delete db.tgState[chatId];
-      return followupList(db, out, chatId, panel, Number(arg) || 0);
+      return followupList(db, out, chatId, panel, Number(arg) || 0, action === 'contacts');
     }
-    if (action === 'case') {
+    if (action === 'case' || action === 'contact') {
       const row = core.shipmentFollowupRows(db).find((r) => r.round === Number(arg) && r.santaId === value && r.progress === 'assigned');
       if (!row) { out[0].text = 'Подарок уже в пути или пара изменилась.'; return followupList(db, out, chatId, panel); }
+      if (action === 'contact') return showFollowupContact(db, out, chatId, panel, row);
       const token = followupToken();
       db.tgState[chatId] = { flow: 'fu-case', key: row.key, token };
       return showSupportPanel(out, chatId, panel,
         `<b>Волна ${row.round}</b>\nОтправитель: ${esc(row.sender)}\nПолучатель: ${esc(row.recipient)}\n\n`
         + (row.status ? `Текущий статус: ${core.FOLLOWUP_LABELS[row.status]}${row.date ? ' · ' + row.date : ''}` : 'Статус ещё не задан.'),
         ib([[['Задерживается доставка', `fu:pick:${token}:delivery`]], [['Отправит завтра', `fu:pick:${token}:tomorrow`], ['Указать дату', `fu:pick:${token}:date`]],
-          [['Разбираемся', `fu:pick:${token}:investigating`]], [['Нет связи · заменим подарок', `fu:pick:${token}:replacement`]], followupBack]));
+          [['Разбираемся', `fu:pick:${token}:investigating`]], [['Нет связи · заменим подарок', `fu:pick:${token}:replacement`]],
+          [['Связаться с отправителем', `fu:contact:${row.round}:${row.santaId}`]], followupBack]));
     }
     if (action === 'thanks') {
       if (!core.seasonRecap(db, ctx.now()).closed) { out[0].text = 'Общий срок отправки ещё не истёк.'; return; }
@@ -1489,11 +1511,16 @@ function createBot({ core, secret, siteUrl, username }) {
       + status + explanation });
   }
 
+  function telegramHandle(account) {
+    const handle = String(account?.tg || '').trim().replace(/^@/, '');
+    return /^[a-z0-9_]{4,32}$/i.test(handle) && !/^tg\d+$/i.test(handle) ? handle : null;
+  }
+
   function raffleContactButton(db, winner, admin) {
     const account = db.users.find((u) => u.id === winner.uid);
     if (!account) return null;
-    const handle = String(account.tg || '').trim().replace(/^@/, '');
-    if (/^[a-z0-9_]{4,32}$/i.test(handle) && !/^tg\d+$/i.test(handle)) {
+    const handle = telegramHandle(account);
+    if (handle) {
       return [`Написать @${handle} · №${winner.number}`, `https://t.me/${handle}`];
     }
     return admin ? [`Написать победителю №${winner.number}`, `adm:usermsg:${winner.uid}`] : null;
@@ -2446,10 +2473,8 @@ function createBot({ core, secret, siteUrl, username }) {
       out.push(noFormMsg(u));
     }
 
-    const seasonClosed = core.seasonRecap(db, now).closed;
     for (const pair of db.pairs) {
       if (pair.status !== 'assigned' || pair.failed) continue;
-      if (core.followupFor(db, pair) || seasonClosed) continue;
       const wave = core.waveOf(db, core.pairRound(pair));
       if (wave && (wave.status === 'closed' || !wave.confirmedAt)) continue; // волна остановлена или жеребьёвка не подтверждена — не напоминаем
       const dates = core.datesFor(db, core.pairRound(pair));

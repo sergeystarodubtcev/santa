@@ -1554,7 +1554,8 @@
     const deadline = Math.max(...waves.map((w) => Date.parse(datesFor(db, w.n).end)));
     const pairs = seasonPairs(db);
     const sent = pairs.filter((p) => ['sent', 'received'].includes(p.status));
-    return { closed: waves.some((w) => w.n === FINAL_WAVE) && Number.isFinite(deadline) && now >= deadline, waves: waves.length,
+    const visible = waves.some((w) => w.n === FINAL_WAVE);
+    return { visible, closed: visible && Number.isFinite(deadline) && now >= deadline, waves: waves.length,
       senders: new Set(pairs.map((p) => p.santaId)).size, gifts: pairs.length,
       sent: sent.length, received: sent.filter((p) => p.status === 'received').length };
   }
@@ -1596,9 +1597,10 @@
       sender: reassurance + ' Спасибо, что сообщили о задержке доставки.' + suffix,
       recipient: 'Здравствуйте! Доставка вашего подарка задерживается. Пожалуйста, дайте ей ещё пару дней. Если появятся новости, мы вам напишем.',
     };
-    if (status === 'replacement') return { sender: null,
+    const question = 'Здравствуйте! Подскажите, пожалуйста, что сейчас с посылкой Тайного Санты?';
+    if (status === 'replacement') return { sender: question + ' Ответьте нам или отметьте отправку в боте, если подарок уже в пути. Если вы не отправите подарок или не выйдете на связь, мы будем вынуждены исключить вас из Тайного Санты.',
       recipient: 'Здравствуйте! Нам пока не удалось связаться с вашим Тайным Сантой. Мы организуем подарок сами и напишем вам, как только всё будет готово.' };
-    return { sender: reassurance + ' Мы разбираемся с ситуацией.' + suffix,
+    return { sender: question + ' Если возникла задержка, напишите, когда сможете отправить подарок. Если посылка уже в пути, нажмите «Я отправил подарок» в боте.',
       recipient: 'Здравствуйте! Мы уточняем, что с вашим подарком, и свяжемся с вами, как только появятся новости. Вашу ситуацию держим на контроле.' };
   }
 
@@ -1640,11 +1642,9 @@
 
   function reportReminderTargets(db, pending = giftProgress(db).pending) {
     const closedRounds = new Set(db.waves.filter((wave) => wave.status === 'closed').map((wave) => wave.n));
-    const handled = new Set(shipmentFollowupRows(db).filter((row) => row.progress === 'assigned' && row.status)
-      .map((row) => `${row.santaId}:${row.round}`));
     const roundsByUser = new Map();
     for (const { uid, round, failed } of pending) {
-      if (failed || closedRounds.has(round) || handled.has(`${uid}:${round}`)) continue;
+      if (failed || closedRounds.has(round)) continue;
       if (!roundsByUser.has(uid)) roundsByUser.set(uid, new Set());
       roundsByUser.get(uid).add(round);
     }

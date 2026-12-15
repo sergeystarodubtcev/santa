@@ -35,7 +35,14 @@ test('задержки: предпросмотр, персональные со�
     message: { chat: { id, type: 'private' }, message_id: 50 } } }).out;
   const callback = (out, pattern) => out.flatMap((m) => (m.reply_markup?.inline_keyboard || []).flat())
     .find((button) => pattern.test(button.text)).callback_data;
-  assert.equal(bot.runSeasonReview(db, local)[0].chat_id, 900);
+  const first = bot.runSeasonReview(db, local);
+  assert.equal(first[0].chat_id, 900);
+  const contacts = click(900, callback(first, /Связаться с отправителем/));
+  const contact = click(900, callback(contacts, /волна 3/));
+  const contactButtons = contact.at(-1).reply_markup.inline_keyboard.flat();
+  assert.ok(contactButtons.some((button) => button.url === 'https://t.me/alice'));
+  assert.ok(contactButtons.some((button) => /исключить вас/.test(button.copy_text?.text || '')));
+  assert.equal(db.notifications.length, 0);
   assert.equal(bot.runSeasonReview(db, local).length, 0);
   assert.match(click(901, 'fu:list:0')[0].text, /только организаторам/);
   const list = message(900, '/start followups');
@@ -61,6 +68,8 @@ test('задержки: предпросмотр, персональные со�
   assert.equal(persisted.pairs.find((p) => p.round === 1).status, 'assigned');
   assert.equal(core.seasonRecap(persisted, now).sent, 1);
   assert.equal(core.seasonThanksTargets(persisted).length, 0);
+  assert.match(core.shipmentFollowupText(local, 'investigating').sender, /Подскажите, пожалуйста, что сейчас с посылкой/);
+  assert.match(core.shipmentFollowupText(local, 'replacement').sender, /не выйдете на связь.*исключить вас/);
   assert.throws(() => core.saveShipmentFollowup(persisted, local, reviewed.key, 'delivery'), /уже в пути/);
 });
 

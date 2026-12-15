@@ -73,7 +73,8 @@
       $('[data-recent]').innerHTML = html + html;
       pub = p;
       const recap = $('[data-season-recap]');
-      recap.hidden = !p.season?.closed;
+      recap.hidden = !p.season?.visible;
+      $('[data-season-closed]', recap).hidden = !p.season?.closed;
       if (!recap.hidden) for (const counter of $$('[data-season-count]', recap)) {
         counter.textContent = p.season[counter.dataset.seasonCount];
       }
