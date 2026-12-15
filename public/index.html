@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;800&family=Unbounded:wght@500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css?v=20261215a">
+  <link rel="stylesheet" href="css/style.css?v=20261215b">
 </head>
 <body class="page-home">
   <div class="banners" data-banners></div>
@@ -133,11 +133,10 @@
         <p class="season-note" data-season-closed hidden>Срок отправки закончился. Продолжаем отмечать подарки, которые приезжают к получателям.</p>
       </div>
       <dl class="season-counts" aria-label="Итоги обмена подарками">
-        <div><dd data-season-count="waves">—</dd><dt>волны обмена</dt></div>
-        <div><dd data-season-count="senders">—</dd><dt>отправителей</dt></div>
-        <div><dd data-season-count="gifts">—</dd><dt>подарков в обмене</dt></div>
-        <div><dd data-season-count="sent">—</dd><dt>отправлено</dt></div>
-        <div><dd data-season-count="received">—</dd><dt>уже получили</dt></div>
+        <div><dt>волны обмена</dt><dd data-season-count="waves">—</dd></div>
+        <div><dt>участников</dt><dd data-season-count="participants">—</dd></div>
+        <div><dt>подарков отправлено</dt><dd data-season-count="sent">—</dd></div>
+        <div><dt>подарков в пути</dt><dd data-season-count="inTransit">—</dd></div>
       </dl>
       <p class="season-note">Если ваш подарок уже в пути, отметьте отправку в личном кабинете. А когда сюрприз окажется у вас, отметьте получение.</p>
       <a class="btn btn-ghost" href="cabinet.html">Открыть личный кабинет</a>
@@ -299,7 +298,7 @@
 
   <script src="js/config.js?v=20261116f"></script>
   <script src="js/cities.js?v=20261116f"></script>
-  <script src="js/core.js?v=20261215a"></script>
+  <script src="js/core.js?v=20261215b"></script>
   <script src="js/api.js?v=20261116f"></script>
   <script src="js/fx.js?v=20261210a"></script>
   <script src="js/main.js?v=20261215a"></script>
