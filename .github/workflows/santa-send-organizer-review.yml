@@ -42,9 +42,7 @@ jobs:
             const users = new Map(db.users.map(u=>[u.id,u]));
             const rows = db.pairs.filter(p=>p.status==='assigned'&&!p.failed&&live.has(p.round||1));
             const lines = rows.map(p=>{ const u=users.get(p.santaId); return (u?.tg&&!/^tg\d+$/i.test(u.tg)?'@'+u.tg:u?.name||'Участник без ника')+' · волна '+(p.round||1); });
-            const text = '<b>🎁 Задержки отправки</b>\nДавайте разберёмся с подарками, отправку которых ещё не отметили.\n\nЖдут отправки: '+rows.length+'.'
-              + (lines.length?'\n'+lines.slice(0,45).map(safe).join('\n'):'')
-              + '\n\nВыберите отправителя. Можно скопировать готовую фразу или проверить персональные сообщения перед отправкой.';
+            const text = '<b>Статус правок Тайного Санты</b>\nСтарые напоминания, уведомления по ответам и новый отчёт сейчас в работе. Участникам рассылку не запускал. Отдельно проверяю, как принимать твои запросы из Telegram в ChatGPT.';
             const delivered = await tg('sendMessage', { chat_id: chatId, text, parse_mode:'HTML',
               reply_markup:{inline_keyboard:[[{text:'Разобрать отправки',callback_data:'fu:list:0'}],[{text:'Связаться с отправителем',callback_data:'fu:contacts:0'}],[{text:'Таблица задержек',url:site+'/admin.html#followups'}]]} });
             if (delivered.chat.id!==chatId||!Number.isSafeInteger(delivered.message_id)) throw Error('Telegram did not confirm the message');
