@@ -14,7 +14,6 @@ try { Cities = require('./cities.js'); } catch (e) { try { Cities = require('../
 
 const DAY = 24 * 60 * 60 * 1000;
 const MSK = 3 * 60 * 60 * 1000;
-const mskDay = (t) => Math.floor((t + MSK) / DAY);
 const fmtDay = (iso) => new Date(Date.parse(iso)).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', timeZone: 'Europe/Moscow' });
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const plural = (n, a, b, c) => { const x = Math.abs(n) % 100, y = x % 10; return x > 10 && x < 20 ? c : y > 1 && y < 5 ? b : y === 1 ? a : c; };
@@ -48,10 +47,16 @@ const REPORT_REMINDER = /^report:(remind|send):(\d+)$/;
 const REPORT_TITLE = '📋 Отчёт Тайного Санты';
 const REPORT_REMINDER_TITLE = '📣 Напоминания Тайного Санты';
 const isReportUpdate = (update) => REPORT_COMMAND.test(update?.message?.text?.trim() || '')
-  || /^(?:report:\d+|report:remind:\d+)$/.test(update?.callback_query?.data || '');
-const isReportReminderSend = (update) => /^report:send:\d+$/.test(update?.callback_query?.data || '');
+  || /^(?:report:\d+|report:(?:remind|send):\d+)$/.test(update?.callback_query?.data || '');
 const isDossierChatUpdate = (update) => /^dossier-chat:/.test(update?.callback_query?.data || '');
 const isFollowupSend = (update) => /^fu:(apply|thanks-send):[a-f0-9]+$/.test(update?.callback_query?.data || '');
+const isFollowupReply = (db, update) => {
+  const message = update?.message;
+  const text = message?.text?.trim() || '';
+  return message?.chat?.type === 'private' && message.from?.id === message.chat.id
+    && db.tgState?.[message.chat.id]?.flow === 'shipment-reply'
+    && !text.startsWith('/') && !Object.values(BTN).includes(text);
+};
 const dailyReportSlot = (now) => {
   const day = new Date(now + 3 * 3600000).toISOString().slice(0, 10);
   return { day, at: Date.parse(day + 'T17:00:00+03:00') };
@@ -267,7 +272,7 @@ function createBot({ core, secret, siteUrl, username }) {
     out.push({ chat_id: chatId, text: lines.join('\n'), reply_markup: ib(rows) });
   }
 
-  function admReport(db, out, chatId, page = 0, messageId, footer) {
+  function admReport(db, out, chatId, page = 0, messageId) {
     const { totals, pending, participants } = core.giftProgress(db);
     const users = new Map(db.users.map((user) => [user.id, user]));
     const rows = pending.map(({ uid, round, noAck }) => {
@@ -285,12 +290,22 @@ function createBot({ core, secret, siteUrl, username }) {
       'Считаем отдельно по каждой волне.',
     ].join('\n');
     const pages = [summary];
+    const formatRows = (entries) => entries.map(({ label, round }) => `${esc(label)} · волна ${round}`);
+    const followups = core.shipmentFollowupRows(db);
+    const gift = (row) => ({ assigned: 'ждёт отправки', sent: 'в пути', received: 'получен', removed: 'пара снята' })[row.progress] || '—';
+    const formatFollowups = (entries) => entries.map((row) => {
+      const status = [core.FOLLOWUP_LABELS[row.status] || (row.replyAt ? null : 'нужен статус'),
+        row.date, row.replyAt ? 'ответ получен' : null].filter(Boolean).join(', ');
+      return `<b>${esc(row.sender)} → ${esc(row.recipient)}</b> · волна ${row.round}\nСтатус: ${esc(status)} · Подарок: ${gift(row)}`;
+    });
     for (const [label, entries] of [
-      ['Не подтвердили участие', rows.filter((entry) => entry.noAck)],
-      ['Не отправили', rows],
+      ['Не подтвердили участие', formatRows(rows.filter((entry) => entry.noAck))],
+      ['Не отправили', formatRows(rows)],
+      ['Задержки · отправитель → получатель', formatFollowups(followups.filter(core.activeShipmentFollowup))],
+      ['Архив задержек · отправитель → получатель', formatFollowups(followups.filter((row) => !core.activeShipmentFollowup(row)))],
     ]) {
       const title = `<b>${label} (${entries.length})</b>\n`;
-      const lines = entries.length ? entries.map(({ label, round }) => `${esc(label)} · волна ${round}`) : ['Все отметились ✅'];
+      const lines = entries.length ? entries : ['Список пуст'];
       let section = [];
       let sectionLength = 0;
       const block = () => '\n\n' + title + '<blockquote expandable>' + section.join('\n') + '</blockquote>';
@@ -311,38 +326,11 @@ function createBot({ core, secret, siteUrl, username }) {
     if (index > 0) nav.push(['← Назад', 'report:' + (index - 1)]);
     if (index < pages.length - 1) nav.push(['Далее →', 'report:' + (index + 1)]);
     const buttons = nav.length ? [nav] : [];
-    if (!core.reportReminderSent(db, chatId, messageId) && core.reportReminderTargets(db, pending).length) {
-      buttons.push([['📣 Выслать напоминания', 'report:remind:' + index]]);
-    }
-    out.push({ chat_id: chatId, text: pages[index] + (footer ? '\n\n' + footer : ''),
+    buttons.push([['🎁 Задержки отправки', 'fu:list:0']]);
+    out.push({ chat_id: chatId, text: pages[index],
       ...(buttons.length || messageId ? { reply_markup: ib(buttons) } : {}),
       ...(messageId ? { method: 'editMessageText', message_id: messageId, parse_mode: 'HTML' } : {}),
     });
-  }
-
-  function admReportReminder(db, ctx, out, chatId, message, action, page) {
-    const id = message.message_id;
-    if (!Number.isSafeInteger(id) || id <= 0) return;
-    if (core.reportReminderSent(db, chatId, id)) {
-      out[0].text = 'Напоминания из этого отчёта уже поставлены в очередь.';
-      return;
-    }
-    if (action === 'remind' && message.text?.startsWith(REPORT_TITLE)) {
-      const targets = core.reportReminderTargets(db);
-      if (!targets.length) { out[0].text = 'Активных отправок для напоминания больше нет.'; return; }
-      const telegramCount = targets.filter(({ user }) => user.tgChatId && noticeOn(userNotices(db, user.id), 'broadcasts')).length;
-      out.push({ method: 'editMessageText', chat_id: chatId, message_id: id, parse_mode: 'HTML',
-        text: REPORT_REMINDER_TITLE + `\n\nУчастников: ${targets.length}. В Telegram: ${telegramCount}. Только в личном кабинете: ${targets.length - telegramCount}.\n\nКаждый получит одно напоминание с числом своих неотправленных подарков.`,
-        reply_markup: ib([[['✅ Отправить', 'report:send:' + page]], [['← К отчёту', 'report:' + page]]]),
-      });
-    } else if (action === 'send' && message.text?.startsWith(REPORT_REMINDER_TITLE)) {
-      const targets = core.queueReportReminders(db, ctx, chatId, id);
-      const telegramCount = targets.filter(({ user }) => user.tgChatId && noticeOn(userNotices(db, user.id), 'broadcasts')).length;
-      const footer = targets.length
-        ? `✅ Напоминания поставлены в очередь. В Telegram: ${telegramCount}. Только в личном кабинете: ${targets.length - telegramCount}.`
-        : 'Активных отправок для напоминания больше нет.';
-      admReport(db, out, chatId, page, id, footer);
-    }
   }
 
   function runDailyReport(db, ctx) {
@@ -366,7 +354,7 @@ function createBot({ core, secret, siteUrl, username }) {
     out.push({
       chat_id: chatId,
       text: `<b>${C.label}</b>${['all', 'noform', 'nobot'].includes(cat) ? '' : ` · волна ${n}`} — ${people.length}:\n` + shown.join('\n') + (people.length > 60 ? `\n…и ещё ${people.length - 60}` : '') + (withBot < people.length ? '\n\n🔕 — бот не подключён (увидит только на сайте)' : ''),
-      reply_markup: ib([
+      reply_markup: ib(cat === 'notsent' ? [[['🎁 Разобрать по парам', 'fu:list:0']], [['⬅️ К статусу', `adm:st:${n}`]]] : [
         [[`📣 Напомнить (${people.length})`, `adm:r:${cat}:${n}`], ['✏️ Свой текст', `adm:o:${cat}:${n}`]],
         [['📋 Текст для общего чата', `adm:c:${cat}:${n}`]],
         [['⬅️ К статусу', `adm:st:${n}`]],
@@ -398,7 +386,7 @@ function createBot({ core, secret, siteUrl, username }) {
     });
   }
   const ADMIN_NOTICE = { forms: 'Новые анкеты', log: 'Журнал изменений', deadline: 'Сроки отправки', help: 'Обращения участников' };
-  const USER_NOTICE = { reminders: 'Автоматические напоминания', broadcasts: 'Рассылки в Telegram' };
+  const USER_NOTICE = { reminders: 'Вопрос об участии', broadcasts: 'Рассылки в Telegram' };
   const noticeOn = (prefs, kind) => !prefs || prefs[kind] !== false;
   const adminsFor = (db, kind) => (db.tgAdmins || []).filter((id) => noticeOn((db.tgAdminPrefs || {})[id], kind));
   const userNotices = (db, uid) => (db.tgUserPrefs || {})[uid];
@@ -412,14 +400,6 @@ function createBot({ core, secret, siteUrl, username }) {
     ) });
   }
 
-  function runSeasonReview(db, ctx) {
-    if (!core.seasonRecap(db, ctx.now()).closed || !db.tgAdmins?.length || db.seasonReviewAt) return [];
-    db.seasonReviewAt = ctx.now();
-    return db.tgAdmins.map((chat_id) => ({ chat_id,
-      text: '🎄 Срок отправки прошёл. Давайте разберёмся с каждым подарком, который ещё не отправили.',
-      reply_markup: ib([[['Разобрать отправки', 'fu:list:0']], [['Связаться с отправителем', 'fu:contacts:0']]]) }));
-  }
-
   const followupBack = [['← К списку', 'fu:list:0']];
   const followupToken = () => crypto.randomBytes(6).toString('hex');
   const FOLLOWUP_PHRASES = [
@@ -429,7 +409,7 @@ function createBot({ core, secret, siteUrl, username }) {
     ['Предупредить об исключении', 'Здравствуйте! Подскажите, пожалуйста, что с посылкой. Если вы не отправите подарок или не выйдете на связь, мы будем вынуждены исключить вас из Тайного Санты.'],
   ];
   const followupList = (db, out, chatId, panel, page = 0, contacts = false) => {
-    const pending = core.shipmentFollowupRows(db).filter((row) => row.progress === 'assigned');
+    const pending = core.shipmentFollowupRows(db).filter(core.activeShipmentFollowup);
     const end = Math.max(0, Math.ceil(pending.length / 8) - 1);
     const index = Math.min(end, Math.max(0, page));
     const rows = pending.slice(index * 8, index * 8 + 8).map((r) =>
@@ -491,7 +471,8 @@ function createBot({ core, secret, siteUrl, username }) {
       db.tgState[chatId] = { flow: 'fu-case', key: row.key, token };
       return showSupportPanel(out, chatId, panel,
         `<b>Волна ${row.round}</b>\nОтправитель: ${esc(row.sender)}\nПолучатель: ${esc(row.recipient)}\n\n`
-        + (row.status ? `Текущий статус: ${core.FOLLOWUP_LABELS[row.status]}${row.date ? ' · ' + row.date : ''}` : 'Статус ещё не задан.'),
+        + (row.status ? `Текущий статус: ${core.FOLLOWUP_LABELS[row.status]}${row.date ? ' · ' + row.date : ''}` : 'Статус ещё не задан.')
+        + (row.replyAt ? '\nОтправитель уже ответил организатору.' : ''),
         ib([[['Задерживается доставка', `fu:pick:${token}:delivery`]], [['Отправит завтра', `fu:pick:${token}:tomorrow`], ['Указать дату', `fu:pick:${token}:date`]],
           [['Разбираемся', `fu:pick:${token}:investigating`]], [['Нет связи · заменим подарок', `fu:pick:${token}:replacement`]],
           [['Связаться с отправителем', `fu:contact:${row.round}:${row.santaId}`]], followupBack]));
@@ -652,6 +633,7 @@ function createBot({ core, secret, siteUrl, username }) {
     }
     if (act === 'send') return admSendMenu(out, chatId);
     if (act === 'l') return admList(db, ctx, out, chatId, cat, n);
+    if (['r', 'o', 'c'].includes(act) && cat === 'notsent') return followupList(db, out, chatId, null);
     if (act === 'r') return admConfirm(db, ctx, out, chatId, cat, n, ADM_CATS[cat].text);
     if (act === 'o') {
       db.tgState[chatId] = { flow: 'admtext', cat, n };
@@ -669,6 +651,7 @@ function createBot({ core, secret, siteUrl, username }) {
     if (act === 'x') { delete db.tgState[chatId]; out.push({ chat_id: chatId, text: 'Отменил.', reply_markup: ADMIN_KB }); return; }
     if ((act === 'go' || act === 'gou') && st0 && st0.flow === 'admsend') {
       delete db.tgState[chatId];
+      if (st0.cat === 'notsent') return followupList(db, out, chatId, null);
       try {
         const BTN_FOR = { noack: 'whom', notsent: 'sent', notgot: 'received', invited: 'wave', noform: 'form', nobot: 'site' };
         const r = call(db, ctx, 'POST', '/api/admin/broadcast', { text: st0.text, userIds: st0.ids, site: true, tg: true, userTg: act === 'gou',
@@ -1779,7 +1762,17 @@ function createBot({ core, secret, siteUrl, username }) {
     // ----- кнопки под сообщениями -----
     if (cb) {
       const d = cb.data || '';
-      if (d.startsWith('fu:')) {
+      if (d.startsWith('fu-reply:')) {
+        const [, wave, recipientId] = d.split(':');
+        const row = from.id === chatId && u0 && core.shipmentFollowupRows(db)
+          .find((r) => r.santaId === u0.id && r.round === Number(wave)
+            && r.recipientId === recipientId && r.status && core.activeShipmentFollowup(r));
+        if (!row) out[0].text = 'Ответ уже передан или эта задержка закрыта.';
+        else {
+          db.tgState[chatId] = { flow: 'shipment-reply', round: row.round, recipientId };
+          out.push({ chat_id: chatId, text: `Напишите организатору, что с подарком в волне ${row.round}. Можно приложить фото. /cancel — отмена.` });
+        }
+      } else if (d.startsWith('fu:')) {
         if (from.id === chatId && isAdmin(db, chatId)) followupAction(db, ctx, out, chatId, cb);
         else out[0].text = 'Раздел доступен только организаторам.';
       } else if (d === 'raffle:prize') {
@@ -2050,8 +2043,8 @@ function createBot({ core, secret, siteUrl, username }) {
         const fromReport = msg.text?.startsWith(REPORT_TITLE) || msg.text?.startsWith(REPORT_REMINDER_TITLE);
         admReport(db, out, chatId, page, fromReport ? msg.message_id : undefined);
       } else if (REPORT_REMINDER.test(d) && isAdmin(db, chatId) && from.id === chatId) {
-        const [, action, page] = d.match(REPORT_REMINDER);
-        admReportReminder(db, ctx, out, chatId, msg, action, Number(page));
+        out[0].text = 'Старые напоминания отключены. Выберите пару в разделе «Задержки отправки».';
+        admReport(db, out, chatId, 0, msg.message_id);
       } else if (isDossierChatUpdate(update)) {
         if (from.id === chatId && isAdmin(db, chatId)) dossierChat(db, out, chatId, cb);
         else out[0].text = 'Переписка доступна только организаторам.';
@@ -2088,6 +2081,19 @@ function createBot({ core, secret, siteUrl, username }) {
     if (REPORT_COMMAND.test(text)) {
       if (isAdmin(db, chatId) && from.id === chatId) admReport(db, out, chatId);
       else out.push({ chat_id: chatId, text: 'Отчёт доступен организаторам.' });
+      return { out, actingUid };
+    }
+    if (u0 && isFollowupReply(db, update)) {
+      try {
+        const photo = update.message.photo?.at(-1)?.file_id;
+        const sent = core.replyToShipmentFollowup(db, ctx, u0.id, st.round, st.recipientId, photo ? update.message.caption : text, photo);
+        delete db.tgState[chatId];
+        out.push({ chat_id: chatId, text: sent ? 'Спасибо, ответ передан организатору.' : 'Организатор уже получил ваш ответ.' });
+      } catch (e) {
+        if (!(e instanceof core.SantaError)) throw e;
+        if (e.status === 409) delete db.tgState[chatId];
+        out.push({ chat_id: chatId, text: esc(e.message) });
+      }
       return { out, actingUid };
     }
     if (/^\/start(?:@\w+)?\s+followups$/.test(text)) {
@@ -2227,7 +2233,10 @@ function createBot({ core, secret, siteUrl, username }) {
     }
     if ((text === ADM.send || text === '/send') && isAdmin(db, chatId)) { delete db.tgState[chatId]; admSendMenu(out, chatId); return { out, actingUid }; }
     if (st && st.flow === 'admtext' && isAdmin(db, chatId) && text && text !== '/cancel') {
-      admConfirm(db, ctx, out, chatId, st.cat, st.n, text.slice(0, 1000));
+      if (st.cat === 'notsent') {
+        delete db.tgState[chatId];
+        followupList(db, out, chatId, null);
+      } else admConfirm(db, ctx, out, chatId, st.cat, st.n, text.slice(0, 1000));
       return { out, actingUid };
     }
     if (text === '/help' || text === BTN.help) { helpState(db, chatId, helpKey(u0, from)); return { out, actingUid }; }
@@ -2378,11 +2387,15 @@ function createBot({ core, secret, siteUrl, username }) {
         .concat((x.sitePhotos || []).map((id) => `${siteUrl}/api/img?id=${id}&s=${imgSig(secret, id)}`));
       if (n.userId === '@admins') {
         const prizeRequest = n.action === 'raffle-prize-request';
-        const admins = prizeRequest ? db.tgAdmins || [] : adminsFor(db, 'log');
+        const followupEvent = n.action === 'followup-event';
+        const admins = prizeRequest || followupEvent ? db.tgAdmins || [] : adminsFor(db, 'log');
         const winner = prizeRequest && db.raffle?.draw?.winners.find((ticket) => ticket.uid === n.rafflePrizeUid);
         const contact = winner && raffleContactButton(db, winner, true);
         admins.forEach((a) => {
-          out.push({ chat_id: a, text: '📋 ' + esc(n.text), ...(contact ? { reply_markup: ib([[contact]]) } : {}) });
+          const buttons = followupEvent && n.followup
+            ? [[['Карточка пары', `fu:case:${n.followup.round}:${n.followup.santaId}`], ['📋 Отчёт', 'report:0']]]
+            : contact ? [[contact]] : null;
+          out.push({ chat_id: a, text: '📋 ' + esc(n.text), ...(buttons ? { reply_markup: ib(buttons) } : {}) });
           photosOf(n).forEach((ph, i) => out.push({ method: 'sendPhoto', chat_id: a, photo: ph, caption: i ? undefined : n.tgCaption || '📷 Фото' }));
         });
         continue;
@@ -2390,9 +2403,8 @@ function createBot({ core, secret, siteUrl, username }) {
       const u = db.users.find((x) => x.id === n.userId);
       if (!u) continue;
       if (['raffle-invite', 'raffle-subscribe', 'raffle-check', 'raffle-unlinked'].includes(n.action)) continue;
-      const reportReminder = n.action === 'report-reminder';
       const personalFollowup = n.action === 'followup-sender' || n.action === 'followup-recipient';
-      if (u.tgChatId && (u.id !== exceptUid || reportReminder || personalFollowup || n.action === 'raffle-awarded') && (!(n.broadcastId || reportReminder) || n.direct || noticeOn(userNotices(db, u.id), 'broadcasts'))) {
+      if (u.tgChatId && (u.id !== exceptUid || personalFollowup || n.action === 'raffle-awarded') && (!n.broadcastId || n.direct || noticeOn(userNotices(db, u.id), 'broadcasts'))) {
         const gift = n.giftRound && n.action === 'gift' && db.pairs.find((pair) => pair.recipientId === u.id && core.pairRound(pair) === n.giftRound);
         const giftButton = gift && ib([[gift.status === 'received' ? giftStatusButton('r', { round: n.giftRound })
           : ['🎉 Подтвердить получение', 'received:' + n.giftRound]]]);
@@ -2408,10 +2420,11 @@ function createBot({ core, secret, siteUrl, username }) {
         out.push({
           chat_id: u.tgChatId,
           text: (n.action === 'msg' ? '' : '🔔 ') + esc(n.text),
-          reply_markup: replyButton || (n.action === 'followup-sender' ? ib([[['📦 Я отправил подарок', `sentw:${n.followupRound}`]]])
+          reply_markup: replyButton || (n.action === 'followup-sender' ? ib([[['📦 Я отправил подарок', `sentw:${n.followupRound}`]],
+              ...(n.followupRecipientId ? [[['Ответить организатору', `fu-reply:${n.followupRound}:${n.followupRecipientId}`]]] : [])])
             : n.action === 'season-thanks' ? ib([[['🎉 Я получил подарок', 'gotmenu']]])
             : n.action === 'account-restored' ? ib([[['Личный кабинет', siteUrl + '/cabinet.html']]])
-            : n.action === 'raffle-reminder' || reportReminder ? ib([[['Я отправил подарок', 'sent']]])
+            : n.action === 'raffle-reminder' ? ib([[['Я отправил подарок', 'sent']]])
             : giftButton || (n.buttons && n.buttons.length ? notifButtons(n.buttons) : n.action === 'whom' ? WHOM_WAVE_BTN : n.action === 'gift' ? ib([[['🎉 Я получил подарок', 'gotmenu']]]) : n.action === 'wave2' ? W2_BTN : n.action === 'wavejoin' ? WAVEJOIN_BTN : undefined)),
         });
         photosOf(n).forEach((ph, i) => out.push({ method: 'sendPhoto', chat_id: u.tgChatId, photo: ph, caption: i ? undefined : n.tgCaption || '📷 Фото от вашего Тайного Санты' }));
@@ -2449,7 +2462,6 @@ function createBot({ core, secret, siteUrl, username }) {
     };
   }
   // Кнопка в админке: спросить всех без анкеты прямо сейчас, не дожидаясь суток.
-  // Отмечаем как отправленное — ежедневное напоминание этот вопрос уже не повторит.
   function askNoForm(db, ctx) {
     db.tgReminders = db.tgReminders || {};
     const noForm = db.users.filter((u) => !db.participations[u.id]);
@@ -2458,66 +2470,9 @@ function createBot({ core, secret, siteUrl, username }) {
     return { out: withBot.map(noFormMsg), total: noForm.length, sent: withBot.length, users: withBot };
   }
 
-  // ---------- ежедневные напоминания (таймер) ----------
-  function runReminders(db, ctx) {
-    const out = [];
-    db.tgReminders = db.tgReminders || {};
-    const now = ctx.now();
-    const once = (key) => { if (db.tgReminders[key]) return false; db.tgReminders[key] = now; return true; };
-    const toAdmins = (text) => adminsFor(db, 'deadline').forEach((a) => out.push({ chat_id: a, text }));
-
-    // Аккаунт есть, анкеты нет (прошли сутки) — спросить, будет ли участвовать
-    for (const u of db.users) {
-      if (!u.tgChatId || !noticeOn(userNotices(db, u.id), 'reminders') || db.participations[u.id] || now - (u.createdAt || 0) < DAY) continue;
-      if (!once(`${u.id}:noform`)) continue;
-      out.push(noFormMsg(u));
-    }
-
-    for (const pair of db.pairs) {
-      if (pair.status !== 'assigned' || pair.failed) continue;
-      const wave = core.waveOf(db, core.pairRound(pair));
-      if (wave && (wave.status === 'closed' || !wave.confirmedAt)) continue; // волна остановлена или жеребьёвка не подтверждена — не напоминаем
-      const dates = core.datesFor(db, core.pairRound(pair));
-      const toStart = mskDay(Date.parse(dates.start)) - mskDay(now);
-      const toEnd = mskDay(Date.parse(dates.end)) - mskDay(now);
-      const u = db.users.find((x) => x.id === pair.santaId);
-      if (!u) continue;
-      const chat = u.tgChatId;
-      const remind = chat && noticeOn(userNotices(db, u.id), 'reminders');
-      const key = core.pairRound(pair) === 1 ? u.id : `${u.id}:wave${core.pairRound(pair)}`;
-      const who = `${esc(u.name)} · @${esc(u.tg)} · ${esc(u.phone)}`;
-      if (toStart <= 0 && toEnd >= 0 && remind && once(`${key}:start`)) {
-        out.push({ chat_id: chat, text: '🎄 Пора отправлять подарки! Отправка открыта — успейте собрать посылку.', reply_markup: WHOM_BTN });
-      }
-      if ([7, 5, 3, 2].includes(toEnd) && remind && once(`${key}:d${toEnd}`)) {
-        out.push({
-          chat_id: chat,
-          text: toEnd === 7
-            ? '⏰ До конца отправки подарков осталась <b>неделя</b>! Не забудьте отправить подарок.'
-            : `⏰ У вас осталось <b>${toEnd} ${plural(toEnd, 'день', 'дня', 'дней')}</b>, чтобы отправить подарок!`,
-          reply_markup: ib([[['🎁 Узнать кому', 'whom'], ['📦 Я отправил', 'sent']]]),
-        });
-      }
-      if (toEnd === 0 && once(`${key}:last`)) {
-        if (remind) {
-          out.push({
-            chat_id: chat,
-            text: '🚨 <b>Сегодня последний день отправки!</b>\nЕсли не отправите подарок сегодня — попадёте в чёрный список. Отправили? Нажмите кнопку ниже.',
-            reply_markup: ib([[['🎁 Узнать кому', 'whom'], ['📦 Я отправил', 'sent']]]),
-          });
-        }
-        toAdmins(`⚠️ <b>Сегодня последний день</b>, а подарок ещё не отправлен:\n${who}${chat ? '' : '\n(бот не подключён — напомнить вручную)'}\nСвяжитесь, чтобы узнать, в чём дело.`);
-      }
-      if (toEnd < 0 && once(`${key}:late`)) {
-        toAdmins(`❌ <b>Срок отправки прошёл</b>, подарок не отправлен:\n${who}\nКандидат в чёрный список.`);
-      }
-    }
-    return out;
-  }
-
-  return { handleUpdate, pushNotifications, runReminders, runDailyReport, runSeasonReview, askNoForm, linkUrl, verifyStart };
+  return { handleUpdate, pushNotifications, runDailyReport, askNoForm, linkUrl, verifyStart };
 }
 
 // подпись ссылки на картинку для Telegram (Telegram сам скачивает фото по ссылке)
 const imgSig = (secret, id) => crypto.createHmac('sha256', String(secret)).update('img:' + id).digest('hex').slice(0, 32);
-module.exports = { createBot, isReportUpdate, isReportReminderSend, isDossierChatUpdate, isFollowupSend, dailyReportSlot, MAIN_KB, imgSig };
+module.exports = { createBot, isReportUpdate, isDossierChatUpdate, isFollowupSend, isFollowupReply, dailyReportSlot, MAIN_KB, imgSig };

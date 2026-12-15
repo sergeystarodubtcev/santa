@@ -209,13 +209,15 @@ test('режим ретранслятора: апдейты через /api/tg/r
       id: 'report-confirmation', from: { id: 4242 }, data: 'report:send:0',
       message: { chat: { id: 4242, type: 'private' }, text: '📣 Напоминания Тайного Санты', message_id: 804 },
     } } }, relay);
-    const choices = await Promise.all([confirmReminder(), confirmReminder()]);
-    assert.equal(choices.filter((choice) => choice.data.out.some((item) => item.method === 'editMessageText')).length, 1);
-    assert.equal(choices.filter((choice) => /уже поставлены/.test(choice.data.out[0].text)).length, 1);
-    assert.ok(choices.every((choice) => choice.data.out.every((item) => item.chat_id == null || item.chat_id === 4242)));
-    const telegram = (await post('/api/tg/outbox', {}, relay)).data.out.filter((item) => item.chat_id === 88);
-    assert.equal(telegram.length, 1);
-    assert.match(telegram[0].text, /не отправлен 1 подарок/);
+    const before = store.get(dbKey);
+    const deprecated = await confirmReminder();
+    assert.match(deprecated.data.out[0].text, /Старые напоминания отключены/);
+    assert.equal(store.get(dbKey), before);
+    const oldTimer = await h({ messages: [{ details: {} }] }, ctx);
+    assert.deepEqual(oldTimer, { ok: true, skipped: 'legacy reminders disabled' });
+    const manual = await post('/api/admin/run-reminders', {}, { Authorization: 'Bearer ' + admin });
+    assert.equal(manual.status, 410);
+    assert.equal(store.get(dbKey), before);
   } finally { store.set(dbKey, previousDb); }
 
   const realNow = Date.now;

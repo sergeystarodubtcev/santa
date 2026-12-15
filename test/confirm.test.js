@@ -63,7 +63,6 @@ test('автожеребьёвка в 00:00 создаёт черновик; у�
   db.users[0].tgChatId = 501;
   const r = bot.handleUpdate(db, ctx, { update_id: 1, callback_query: { id: 'c', data: 'whom', from: { id: 501 }, message: { chat: { id: 501, type: 'private' } } } });
   assert.match(r.out.map((o) => o.text).join(' '), /Идёт жеребьёвка/);
-  assert.equal(bot.runReminders(db, ctx).filter((o) => o.chat_id === 501).length, 0, 'напоминаний по черновику нет');
   // сайт: «идёт жеребьёвка», новые — в лист ожидания
   const pub = call(db, 'GET', '/api/public');
   assert.equal(pub.drawing, 1);

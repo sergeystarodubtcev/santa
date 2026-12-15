@@ -181,7 +181,7 @@ if [ -n "${CUSTOM_DOMAIN:-}" ]; then
   fi
 fi
 
-# 4c. Telegram: вебхук, меню команд и ежедневный таймер напоминаний (12:00 МСК)
+# 4c. Telegram: вебхук и меню команд.
 if [ -n "$TG_USERNAME" ]; then
   HOOK_SECRET="$(printf '%s' "$TG_BOT_TOKEN" | sha256sum | cut -c1-32)"
   if [ "$TG_MODE" = "relay" ]; then
@@ -199,11 +199,13 @@ if [ -n "$TG_USERNAME" ]; then
       echo "Создан таймер опроса бота (раз в минуту)"
     fi
   fi
-  if ! yc serverless trigger get --name santa-reminders >/dev/null 2>&1; then
-    yc serverless trigger create timer --name santa-reminders --cron-expression '0 9 ? * * *' \
-      --invoke-function-id "$FN_ID" --invoke-function-service-account-id "$SA_ID" >/dev/null
-    echo "Создан таймер напоминаний (каждый день в 12:00 МСК)"
+fi
+if REMINDER_TRIGGER="$(yc serverless trigger get --name santa-reminders --format json 2>/dev/null)"; then
+  if [ "$(jq -r '.status' <<< "$REMINDER_TRIGGER")" != "PAUSED" ]; then
+    yc serverless trigger pause --name santa-reminders >/dev/null
   fi
+  yc serverless trigger get --name santa-reminders --format json | jq -e '.status == "PAUSED"' >/dev/null
+  echo "Таймер santa-reminders переведён в PAUSED"
 fi
 # Автожеребьёвка: раз в минуту проверяем, не наступило ли время жеребьёвки волны (например, 00:00)
 if ! yc serverless trigger get --name santa-tick >/dev/null 2>&1; then

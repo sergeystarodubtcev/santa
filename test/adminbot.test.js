@@ -52,17 +52,20 @@ test('бот организатора: статус, списки, напоми�
   const santas = db.pairs.filter((p) => p.status === 'assigned').map((p) => db.users.find((u) => u.id === p.santaId).tg);
   santas.forEach((tg) => assert.ok(t.includes('@' + tg), tg));
   assert.ok(!t.includes('@' + db.users.find((u) => u.id === ids[1]).tg + ' '), 'отправивший не в списке');
-  assert.ok(buttons(r).includes('adm:r:notsent:1'));
+  assert.ok(buttons(r).includes('fu:list:0'));
+  assert.ok(!buttons(r).includes('adm:r:notsent:1'));
+  const retired = press(db, ADMIN, 'adm:r:notsent:1');
+  assert.match(texts(retired), /Задержки отправки/);
   // напоминание: сначала показываем текст, без кнопки — ничего не уходит
   const n0 = db.notifications.length;
-  r = press(db, ADMIN, 'adm:r:notsent:1');
-  assert.match(texts(r), /Проверьте рассылку[\s\S]*4 чел\./);
+  r = press(db, ADMIN, 'adm:r:noack:1');
+  assert.match(texts(r), /Проверьте рассылку[\s\S]*3 чел\./);
   assert.equal(db.notifications.length, n0, 'до подтверждения ничего не отправлено');
   r = press(db, ADMIN, 'adm:go');
-  assert.match(texts(r), /Отправлено: 4/);
+  assert.match(texts(r), /Отправлено: 3/);
   const sent = db.notifications.slice(n0).filter((x) => x.kind === 'admin');
-  assert.equal(sent.length, 4);
-  assert.match(sent[0].text, /^Игрок\d, напоминаем: подарок нужно отправить до 10 декабря \(осталось 6 дней\)/, 'имя и срок подставлены');
+  assert.equal(sent.length, 3);
+  assert.match(sent[0].text, /^Игрок\d,/);
   assert.ok(db.broadcasts.length === 1, 'рассылка в истории админки');
   // повторное нажатие «Отправить» — устарело, второй раз не шлём
   r = press(db, ADMIN, 'adm:go');
