@@ -1,0 +1,62 @@
+name: Audit Santa reminders without sending
+on:
+  push:
+    branches: [codex/santa-admin-verify]
+    paths: [.github/workflows/santa-read-reminders.yml]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: f6c96f699934790d211222dbc2b338069ee82dd1
+      - env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          AUDIT_PUBLIC_KEY: 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FROEFNSUlCQ2dLQ0FRRUFpVzNxN1VaT2NyY1lhUGhGa3AvZgpoL0Y3LzdBQ0UrRnQ1UENMWG9zUmV3VmkyNDZrbFNpOTJZbzBSQkdMU2tlWTMwbXpycVF1YjgrYkJHTVAzV3A0CjN6M1k3R29OSlRPallDcjJMaGpiaG9Qeis1eWdBWW1hWE9SMUM3VVppME5VcnhUUE9BT2ZtWEkySkUwSXVSeSsKN0VkbjB1NnVua3RrQm9MNzNxeFNXRzZLeDIrZkRucU1pejN1OWVnSHJWNXNFQjhtSjh2ZjBCT2V6Zmg3VFZKZwpXRjcyZFdrZmQ1VXg1MUROTkM4U09XM29BSHBLNTNPQ2NuTXgwSkkxQlBYVzFGV3FwY1V0bVg0YU1odWNrbUtpCjlmbnVubGpRYlZuL1VjSTlLRmZ2MXd1NWx6VFhvamlUSmNPOFNkeEFBY1d0aVFjR011OG1OWmc4ekYwTG90cFIKTlFJREFRQUIKLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg=='
+        run: |
+          node <<'JS'
+          const core = require('./public/js/core');
+          const {createBot} = require('./cloud/bot');
+          const {createCipheriv,publicEncrypt,randomBytes} = require('node:crypto');
+          const origin='https://santa.speccof.ru';
+          async function read(path, options) {
+            const response=await fetch(origin+path,{...options,signal:AbortSignal.timeout(20000)});
+            if(!response.ok) throw Error(path+' returned '+response.status);
+            return response.json();
+          }
+          (async()=>{
+            const {token}=await read('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:process.env.ADMIN_PASSWORD})});
+            const db=core.ensure(await read('/api/admin/export',{headers:{Authorization:'Bearer '+token}}));
+            const now=Date.now();
+            const bot=createBot({core,secret:'local-simulation',siteUrl:origin,username:'coffeemaniacs_bot'});
+            const label=u=>u?.tg&&!/^tg\d+$/i.test(u.tg)?'@'+u.tg:u?.name||'участник без ника';
+            const pack=out=>out.map(x=>({to:db.tgAdmins.includes(x.chat_id)?'организатор':label(db.users.find(u=>u.tgChatId===x.chat_id)),
+              kind:/последний день/i.test(x.text)?'последний день':/срок отправки прошёл/i.test(x.text)?'срок прошёл':/анкет/i.test(x.text)?'анкета':/пора отправлять/i.test(x.text)?'старт':'другое',
+              admin:db.tgAdmins.includes(x.chat_id)}));
+            const day=new Date(now+3*3600000).toISOString().slice(0,10);
+            const next=new Date(Date.parse(day+'T12:00:00+03:00')+(now>=Date.parse(day+'T12:00:00+03:00')?86400000:0)).getTime();
+            const copy=JSON.parse(JSON.stringify(db));
+            const targets=core.reportReminderTargets(db);
+            const ids=new Map(db.users.map(u=>[u.id,u]));
+            const waveDate=(p)=>core.datesFor(db,core.pairRound(p)).end;
+            const today=db.pairs.filter(p=>Date.parse(waveDate(p))>=Date.parse(day+'T00:00:00+03:00')&&Date.parse(waveDate(p))<Date.parse(day+'T00:00:00+03:00')+86400000)
+              .map(p=>{const round=core.pairRound(p);return {p,at:db.tgReminders?.[(round===1?p.santaId:p.santaId+':wave'+round)+':last']};})
+              .filter(x=>x.at>=Date.parse(day+'T00:00:00+03:00'));
+            const pending=db.pairs.filter(p=>p.status==='assigned'&&!p.failed&&core.waveOf(db,core.pairRound(p))?.confirmedAt&&core.waveOf(db,core.pairRound(p)).status!=='closed');
+            const sentByWeb=(db.notifications||[]).filter(n=>n.action==='report-reminder'&&n.createdAt>=Date.parse(day+'T00:00:00+03:00')).map(n=>({to:label(ids.get(n.userId)),at:n.createdAt}));
+            const exportData={at:now, deadlines:db.waves.filter(w=>w.confirmedAt).map(({n,end})=>[n,end]),
+              pending:pending.map(p=>({to:label(ids.get(p.santaId)),wave:core.pairRound(p)})),
+              manual:targets.map(({user,count})=>({to:label(user),count,tg:!!user.tgChatId&&db.tgUserPrefs?.[user.id]?.broadcasts!==false})),
+              todayLast:today.map(({p,at})=>({to:label(ids.get(p.santaId)),wave:core.pairRound(p),at})), manualToday:sentByWeb,
+              queue:pack(db.tgOutbox||[]), next, nextRun:pack(bot.runReminders(copy,{now:()=>next})),
+              report:db.tgDailyReport?.enabled?{lastDay:db.tgDailyReport.lastDay}:null};
+            const key=randomBytes(32),iv=randomBytes(12);
+            const c=createCipheriv('aes-256-gcm',key,iv);
+            const data=Buffer.concat([c.update(JSON.stringify(exportData)),c.final()]);
+            const enc=publicEncrypt({key:Buffer.from(process.env.AUDIT_PUBLIC_KEY,'base64'),oaepHash:'sha256'},key);
+            console.log('SANTA_REMINDERS_ENCRYPTED='+[enc,iv,c.getAuthTag(),data].map(x=>x.toString('base64')).join('.'));
+          })().catch(e=>{console.error(e.message);process.exitCode=1;});
+          JS
