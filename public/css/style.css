@@ -851,7 +851,7 @@ td small { display: block; }
   width: 100%;
   margin: 0;
 }
-.season-counts div { padding: .8rem 1rem; border-radius: 1rem; background: rgba(233, 47, 67, .08); }
+.season-counts div { display: flex; flex-direction: column-reverse; justify-content: flex-end; padding: .8rem 1rem; border-radius: 1rem; background: rgba(233, 47, 67, .08); }
 .season-counts dd { margin: 0; color: #ce2d40; font-size: clamp(1.6rem, 3.5vw, 2.5rem); font-weight: 850; line-height: 1.15; }
 .season-counts dt { font-size: .88rem; }
 .season-note { font-size: .94rem; }

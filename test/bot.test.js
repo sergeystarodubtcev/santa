@@ -67,6 +67,7 @@ test('задержки: предпросмотр, персональные со�
   assert.equal(reviewed.date, '2026-12-17');
   assert.equal(persisted.pairs.find((p) => p.round === 1).status, 'assigned');
   assert.equal(core.seasonRecap(persisted, now).sent, 1);
+  assert.equal(core.seasonRecap(persisted, now).inTransit, 1);
   assert.equal(core.seasonThanksTargets(persisted).length, 0);
   assert.match(core.shipmentFollowupText(local, 'investigating').sender, /Подскажите, пожалуйста, что сейчас с посылкой/);
   assert.match(core.shipmentFollowupText(local, 'replacement').sender, /не выйдете на связь.*исключить вас/);

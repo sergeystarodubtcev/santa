@@ -1555,9 +1555,9 @@
     const pairs = seasonPairs(db);
     const sent = pairs.filter((p) => ['sent', 'received'].includes(p.status));
     const visible = waves.some((w) => w.n === FINAL_WAVE);
+    const received = sent.filter((p) => p.status === 'received').length;
     return { visible, closed: visible && Number.isFinite(deadline) && now >= deadline, waves: waves.length,
-      senders: new Set(pairs.map((p) => p.santaId)).size, gifts: pairs.length,
-      sent: sent.length, received: sent.filter((p) => p.status === 'received').length };
+      participants: activeParticipants(db).length, sent: sent.length, inTransit: sent.length - received };
   }
 
   function shipmentFollowupRows(db) {
