@@ -23,7 +23,7 @@ jobs:
           fs.writeFileSync('public.txt',key);
           fs.appendFileSync(process.env.GITHUB_OUTPUT,'pub='+key+'\n');
           JS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: pub-${{ steps.key.outputs.pub }}
           path: public.txt
