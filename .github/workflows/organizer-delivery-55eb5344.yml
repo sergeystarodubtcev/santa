@@ -46,7 +46,7 @@ jobs:
           const dec=c.createDecipheriv('aes-256-gcm',key,raw.subarray(44,56));
           dec.setAuthTag(raw.subarray(56,72));
           const data=Buffer.concat([dec.update(raw.subarray(72)),dec.final()]);
-          if(c.createHash('sha256').update(data).digest('hex')!=='55eb53444a54274f049136573187e14418be2d036440ee3a738c969ee5845380') throw Error('Unexpected package');
+          if(c.createHash('sha256').update(data).digest('hex')!=='7757f2d628f885cda0727be266ab43c6e99aac81f17df46b74d1a60832484074') throw Error('Unexpected package');
           fs.writeFileSync('message.json',data,{mode:0o600});
           fs.unlinkSync('private.pem');
           JS
@@ -84,11 +84,11 @@ jobs:
             const form=new FormData();
             form.set('chat_id',String(chatId));
             form.set('media',JSON.stringify([
-              {type:'document',media:'attach://report',caption:'Визуальный отчёт • 15 страниц для ПК и телефона'},
-              {type:'document',media:'attach://screens',caption:'Все 30 скриншотов • PNG в исходном разрешении'}
+              {type:'document',media:'attach://report',caption:'Инструкция для сотрудников • 7 страниц'},
+              {type:'document',media:'attach://screens',caption:'18 скриншотов • PNG в исходном разрешении'}
             ]));
-            form.set('report',new Blob([Buffer.from(payload.files[0],'base64')],{type:'application/pdf'}),'helpautism.pdf');
-            form.set('screens',new Blob([Buffer.from(payload.files[1],'base64')],{type:'application/zip'}),'helpautism-screens.zip');
+            form.set('report',new Blob([Buffer.from(payload.files[0],'base64')],{type:'application/pdf'}),'admin-guide.pdf');
+            form.set('screens',new Blob([Buffer.from(payload.files[1],'base64')],{type:'application/zip'}),'admin-screens.zip');
             const r=await fetch('https://api.telegram.org/bot'+process.env.TG_BOT_TOKEN+'/sendMediaGroup',{method:'POST',body:form,signal:AbortSignal.timeout(90000)});
             const docs=await r.json();
             if(!docs.ok||docs.result.length!==2||!docs.result.every((x,i)=>x.chat.id===chatId&&x.document?.file_size===Buffer.from(payload.files[i],'base64').length)) throw Error('Document confirmation failed '+r.status);
