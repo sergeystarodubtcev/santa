@@ -46,11 +46,11 @@ jobs:
           const dec=c.createDecipheriv('aes-256-gcm',key,raw.subarray(44,56));
           dec.setAuthTag(raw.subarray(56,72));
           const data=Buffer.concat([dec.update(raw.subarray(72)),dec.final()]);
-          if(c.createHash('sha256').update(data).digest('hex')!=='7757f2d628f885cda0727be266ab43c6e99aac81f17df46b74d1a60832484074') throw Error('Unexpected package');
+          if(c.createHash('sha256').update(data).digest('hex')!=='1f537e88f6ac9c01868d58b65a3c9bea6e6156491df2129c411cf4aa88713104') throw Error('Unexpected package');
           fs.writeFileSync('message.json',data,{mode:0o600});
           fs.unlinkSync('private.pem');
           JS
-      - name: Verify private organizer and deliver post with two documents
+      - name: Verify private organizer and deliver post with one protected document
         env:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -83,15 +83,13 @@ jobs:
             console.log('::notice::Confirmed formatted post '+delivered.message_id+' with '+delivered.entities.length+' entities');
             const form=new FormData();
             form.set('chat_id',String(chatId));
-            form.set('media',JSON.stringify([
-              {type:'document',media:'attach://report',caption:'Инструкция для сотрудников • 7 страниц'},
-              {type:'document',media:'attach://screens',caption:'18 скриншотов • PNG в исходном разрешении'}
-            ]));
-            form.set('report',new Blob([Buffer.from(payload.files[0],'base64')],{type:'application/pdf'}),'admin-guide.pdf');
-            form.set('screens',new Blob([Buffer.from(payload.files[1],'base64')],{type:'application/zip'}),'admin-screens.zip');
-            const r=await fetch('https://api.telegram.org/bot'+process.env.TG_BOT_TOKEN+'/sendMediaGroup',{method:'POST',body:form,signal:AbortSignal.timeout(90000)});
-            const docs=await r.json();
-            if(!docs.ok||docs.result.length!==2||!docs.result.every((x,i)=>x.chat.id===chatId&&x.document?.file_size===Buffer.from(payload.files[i],'base64').length)) throw Error('Document confirmation failed '+r.status);
-            console.log('::notice::Confirmed two private documents '+docs.result.map(x=>x.message_id).join(', '));
+            form.set('protect_content','true');
+            form.set('caption','Инструкция администратора • 9 страниц • Конфиденциально');
+            const pdf=Buffer.from(payload.files[0],'base64');
+            form.set('document',new Blob([pdf],{type:'application/pdf'}),'admin-guide-private.pdf');
+            const r=await fetch('https://api.telegram.org/bot'+process.env.TG_BOT_TOKEN+'/sendDocument',{method:'POST',body:form,signal:AbortSignal.timeout(90000)});
+            const doc=await r.json();
+            if(!doc.ok||doc.result.chat.id!==chatId||doc.result.document?.file_size!==pdf.length) throw Error('Document confirmation failed '+r.status);
+            console.log('::notice::Confirmed private document '+doc.result.message_id+' protected '+!!doc.result.has_protected_content);
           })().catch(e=>{console.error('::error::'+(String(e.message).match(/^[a-zA-Z ]+[0-9]*$/)?.[0]||'Delivery failed'));process.exitCode=1});
           JS
