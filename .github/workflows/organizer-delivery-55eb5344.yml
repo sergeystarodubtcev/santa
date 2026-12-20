@@ -1,0 +1,98 @@
+name: One-time private organizer delivery
+on:
+  push:
+    branches: [codex/organizer-delivery-55eb5344]
+    paths: [.github/workflows/organizer-delivery-55eb5344.yml]
+permissions:
+  contents: read
+concurrency: organizer-delivery-55eb5344
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Generate ephemeral recipient key
+        id: key
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          node <<'JS'
+          const fs=require('fs'),c=require('crypto');
+          const {publicKey,privateKey}=c.generateKeyPairSync('x25519');
+          fs.writeFileSync('private.pem',privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
+          const key=publicKey.export({type:'spki',format:'der'}).toString('hex');
+          fs.writeFileSync('public.txt',key);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,'pub='+key+'\n');
+          JS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pub-${{ steps.key.outputs.pub }}
+          path: public.txt
+          retention-days: 1
+      - name: Receive only the approved encrypted package
+        run: |
+          for i in {1..80}; do
+            if git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" "refs/heads/codex/parcel-$GITHUB_RUN_ID" > /dev/null; then
+              git clone -q --single-branch --depth 1 --no-checkout -b "codex/parcel-$GITHUB_RUN_ID" "https://github.com/$GITHUB_REPOSITORY.git" parcel
+              git -C parcel show HEAD:parcel.bin > parcel.bin
+              break
+            fi
+            sleep 6
+          done
+          node <<'JS'
+          const fs=require('fs'), c=require('crypto'), raw=fs.readFileSync('parcel.bin');
+          const publicKey=c.createPublicKey({key:raw.subarray(0,44),format:'der',type:'spki'});
+          const shared=c.diffieHellman({privateKey:c.createPrivateKey(fs.readFileSync('private.pem')),publicKey});
+          const key=c.hkdfSync('sha256',shared,Buffer.alloc(0),'organizer-delivery-v1',32);
+          const dec=c.createDecipheriv('aes-256-gcm',key,raw.subarray(44,56));
+          dec.setAuthTag(raw.subarray(56,72));
+          const data=Buffer.concat([dec.update(raw.subarray(72)),dec.final()]);
+          if(c.createHash('sha256').update(data).digest('hex')!=='55eb53444a54274f049136573187e14418be2d036440ee3a738c969ee5845380') throw Error('Unexpected package');
+          fs.writeFileSync('message.json',data,{mode:0o600});
+          fs.unlinkSync('private.pem');
+          JS
+    steps:
+      - name: Verify private organizer and deliver post with two documents
+        env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        run: |
+          node <<'JS'
+          const site = 'https://santa.speccof.ru';
+          async function request(url, options, label) {
+            const r = await fetch(url, { ...options, signal: AbortSignal.timeout(18000) });
+            if (!r.ok) throw Error(label + ' returned ' + r.status);
+            return r.json();
+          }
+          const post = (body, extra={}) => ({ method: 'POST', headers: { 'Content-Type': 'application/json', ...extra }, body: JSON.stringify(body) });
+          const tg = async (method, body) => {
+            const data = await request('https://api.telegram.org/bot' + process.env.TG_BOT_TOKEN + '/' + method, post(body), method);
+            if (!data.ok) throw Error(method + ' was rejected by Telegram');
+            return data.result;
+          };
+          const safe = (s) => String(s).replace(/[&<>]/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'}[c]));
+          (async () => {
+            if (process.env.GITHUB_RUN_ATTEMPT !== '1') throw Error('This one-time message cannot be replayed.');
+            const {token} = await request(site + '/api/admin/login', post({password:process.env.ADMIN_PASSWORD}), 'Admin login');
+            const db = await request(site + '/api/admin/export', { headers: { Authorization: 'Bearer ' + token } }, 'Read admin data');
+            if (!Array.isArray(db.tgAdmins) || db.tgAdmins.length !== 1 || !Number.isSafeInteger(db.tgAdmins[0]) || db.tgAdmins[0] < 1) throw Error('Expected one verified organizer chat');
+            const chatId = db.tgAdmins[0];
+            const [me, chat] = await Promise.all([tg('getMe', {}), tg('getChat', {chat_id:chatId})]);
+            if (me.username !== 'coffeemaniacs_bot' || chat.type !== 'private' || chat.id !== chatId) throw Error('Unexpected identity or chat');
+            const payload=JSON.parse(require('fs').readFileSync('message.json'));
+            const delivered=await tg('sendMessage',{chat_id:chatId,text:payload.text,parse_mode:'HTML',link_preview_options:{is_disabled:true}});
+            if(delivered.chat.id!==chatId||!delivered.message_id) throw Error('No post confirmation');
+            console.log('::notice::Confirmed formatted post '+delivered.message_id+' with '+delivered.entities.length+' entities');
+            const form=new FormData();
+            form.set('chat_id',String(chatId));
+            form.set('media',JSON.stringify([
+              {type:'document',media:'attach://report',caption:'Визуальный отчёт • 15 страниц для ПК и телефона'},
+              {type:'document',media:'attach://screens',caption:'Все 30 скриншотов • PNG в исходном разрешении'}
+            ]));
+            form.set('report',new Blob([Buffer.from(payload.files[0],'base64')],{type:'application/pdf'}),'helpautism.pdf');
+            form.set('screens',new Blob([Buffer.from(payload.files[1],'base64')],{type:'application/zip'}),'helpautism-screens.zip');
+            const r=await fetch('https://api.telegram.org/bot'+process.env.TG_BOT_TOKEN+'/sendMediaGroup',{method:'POST',body:form,signal:AbortSignal.timeout(90000)});
+            const docs=await r.json();
+            if(!docs.ok||docs.result.length!==2||!docs.result.every((x,i)=>x.chat.id===chatId&&x.document?.file_size===Buffer.from(payload.files[i],'base64').length)) throw Error('Document confirmation failed '+r.status);
+            console.log('::notice::Confirmed two private documents '+docs.result.map(x=>x.message_id).join(', '));
+          })().catch(e=>{console.error('::error::'+(String(e.message).match(/^[a-zA-Z ]+[0-9]*$/)?.[0]||'Delivery failed'));process.exitCode=1});
+          JS
