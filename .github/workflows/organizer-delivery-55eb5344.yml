@@ -50,7 +50,6 @@ jobs:
           fs.writeFileSync('message.json',data,{mode:0o600});
           fs.unlinkSync('private.pem');
           JS
-    steps:
       - name: Verify private organizer and deliver post with two documents
         env:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
